@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Python code quality check - runs before Claude stops.
+
+Uses uv to run ruff and pyright without installing them globally.
+"""
+# /// script
+# requires-python = ">=3.11"
+# ///
+
+import subprocess
+import sys
+from pathlib import Path
+
+
+def find_python_files() -> list[Path]:
+    """Find all Python files in the current directory tree."""
+    cwd = Path.cwd()
+    return list(cwd.rglob("*.py"))
+
+
+def run_ruff() -> bool:
+    """Run ruff check using uvx."""
+    print("=== Running ruff check ===")
+    result = subprocess.run(
+        ["uvx", "ruff", "check", "."],
+        capture_output=False,
+    )
+    return result.returncode == 0
+
+
+def run_pyright() -> bool:
+    """Run pyright using uvx."""
+    print("\n=== Running pyright ===")
+    result = subprocess.run(
+        ["uvx", "pyright", "."],
+        capture_output=False,
+    )
+    return result.returncode == 0
+
+
+def main() -> int:
+    """Main entry point."""
+    python_files = find_python_files()
+
+    if not python_files:
+        # No Python files, nothing to check
+        return 0
+
+    if not run_ruff():
+        print("\nBLOCK: ruff found issues. Please fix them before stopping.")
+        return 1
+
+    if not run_pyright():
+        print("\nBLOCK: pyright found type errors. Please fix them before stopping.")
+        return 1
+
+    print("\nAll Python quality checks passed!")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,31 @@
+[project]
+name = "data-analysis-agent"
+version = "0.1.0"
+description = "Self-improving data analysis chatbot with cross-session learning"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=0.40.0",
+    "pandas>=2.0.0",
+    "python-dotenv>=1.0.0",
+    "pydantic>=2.0.0",
+    "pydantic-settings>=2.0.0",
+    "rich>=13.0.0",
+    "streamlit>=1.30.0",
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.21.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.1.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+testpaths = ["src"]
+python_files = ["*_test.py"]
+python_functions = ["test_*"]
+asyncio_mode = "auto"

@@ -61,8 +61,9 @@ def process_tool_call(state: AgentState, tool_name: str, tool_input: dict):
 
 ### 2.4 Conversation Management
 
-- Single-turn for MVP (question → answer)
-- Optional: Multi-turn for follow-up questions
+- Single-turn only (question → answer)
+- Multi-turn is **out of scope** - the task spec focuses on cross-session learning, not within-session clarification
+- If a question is ambiguous or references invalid data (e.g., "Product E"), return a clear error message rather than asking for clarification.
 
 ## Verification Steps
 
@@ -70,7 +71,8 @@ def process_tool_call(state: AgentState, tool_name: str, tool_input: dict):
 2. [ ] Agent can process a simple question
 3. [ ] Tool calls are correctly routed
 4. [ ] Agent returns structured response
-5. [ ] Basic error handling works
+5. [ ] Error handling works
+   1. [ ] If a question is ambiguous or references invalid data (e.g., "Product E"), return a clear error message rather than asking for clarification.
 
 ## Acceptance Criteria
 

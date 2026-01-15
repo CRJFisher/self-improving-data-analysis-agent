@@ -1,0 +1,151 @@
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
+import pytest
+
+from src.agent.loop import run_agent, create_agent, load_improvements
+from src.agent.state import AgentState
+
+
+def create_test_state(mock_client: MagicMock) -> AgentState:
+    """Create a test AgentState with sample data."""
+    df = pd.DataFrame({
+        "Product": ["A", "B", "C"],
+        "Revenue": [100, 200, 300],
+    })
+    return AgentState(
+        df=df,
+        improvements=(),
+        client=mock_client,
+        model="test-model",
+    )
+
+
+def create_mock_text_response(text: str) -> MagicMock:
+    """Create a mock response with just text (end_turn)."""
+    text_block = MagicMock()
+    text_block.type = "text"
+    text_block.text = text
+
+    response = MagicMock()
+    response.stop_reason = "end_turn"
+    response.content = [text_block]
+    return response
+
+
+def create_mock_tool_use_response(tool_name: str, tool_input: dict) -> MagicMock:
+    """Create a mock response with a tool use."""
+    tool_block = MagicMock()
+    tool_block.type = "tool_use"
+    tool_block.id = f"tool-{tool_name}"
+    tool_block.name = tool_name
+    tool_block.input = tool_input
+
+    response = MagicMock()
+    response.stop_reason = "tool_use"
+    response.content = [tool_block]
+    return response
+
+
+def test_run_agent_simple_response() -> None:
+    """Agent should return text response directly."""
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = create_mock_text_response(
+        "The answer is 42."
+    )
+    state = create_test_state(mock_client)
+
+    response = run_agent(state, "What is the meaning of life?")
+
+    assert response.answer == "The answer is 42."
+    assert response.error is None
+    assert response.tool_calls == ()
+
+
+def test_run_agent_with_tool_call() -> None:
+    """Agent should process tool calls and return final answer."""
+    mock_client = MagicMock()
+
+    # First call returns tool use, second returns text
+    mock_client.messages.create.side_effect = [
+        create_mock_tool_use_response("get_schema", {}),
+        create_mock_text_response("Based on the schema, the answer is X."),
+    ]
+    state = create_test_state(mock_client)
+
+    response = run_agent(state, "Tell me about the data.")
+
+    assert response.answer == "Based on the schema, the answer is X."
+    assert len(response.tool_calls) == 1
+    assert response.tool_calls[0]["name"] == "get_schema"
+
+
+def test_run_agent_max_turns_exceeded() -> None:
+    """Agent should return error if max turns exceeded."""
+    mock_client = MagicMock()
+
+    # Always return tool use, never end
+    mock_client.messages.create.return_value = create_mock_tool_use_response(
+        "get_schema", {}
+    )
+    state = create_test_state(mock_client)
+
+    response = run_agent(state, "Question?", max_turns=3)
+
+    assert response.error == "Max turns exceeded without final response"
+    assert response.answer == ""
+
+
+def test_run_agent_multiple_tool_calls() -> None:
+    """Agent should handle multiple tool calls in sequence."""
+    mock_client = MagicMock()
+
+    mock_client.messages.create.side_effect = [
+        create_mock_tool_use_response("get_schema", {}),
+        create_mock_tool_use_response("analyze_data", {"question": "Q", "approach": "A"}),
+        create_mock_text_response("Final answer."),
+    ]
+    state = create_test_state(mock_client)
+
+    response = run_agent(state, "Complex question")
+
+    assert response.answer == "Final answer."
+    assert len(response.tool_calls) == 2
+    assert response.tool_calls[0]["name"] == "get_schema"
+    assert response.tool_calls[1]["name"] == "analyze_data"
+
+
+def test_load_improvements_returns_empty_list() -> None:
+    """load_improvements should return empty list (stub for now)."""
+    improvements = load_improvements("improvements/")
+
+    assert improvements == []
+
+
+def test_create_agent_loads_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """create_agent should load CSV and create client."""
+    from src.config import Config
+
+    # Create a temporary CSV file
+    import tempfile
+    import os
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False) as f:
+        f.write("col1,col2\n1,a\n2,b\n")
+        temp_path = f.name
+
+    try:
+        config = Config(
+            data_path=temp_path,
+            _env_file=None,  # pyright: ignore[reportCallIssue]
+        )
+
+        with patch("src.agent.loop.anthropic.Anthropic") as mock_anthropic:
+            mock_anthropic.return_value = MagicMock()
+            state = create_agent(config)
+
+        assert len(state.df) == 2
+        assert list(state.df.columns) == ["col1", "col2"]
+        assert state.model == "claude-sonnet-4-5"
+    finally:
+        os.unlink(temp_path)

@@ -29,3 +29,7 @@ testpaths = ["src"]
 python_files = ["*_test.py"]
 python_functions = ["test_*"]
 asyncio_mode = "auto"
+addopts = "-m 'not e2e'"
+markers = [
+    "e2e: end-to-end tests that make real API calls (use -m e2e to run)",
+]

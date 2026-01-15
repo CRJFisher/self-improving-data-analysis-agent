@@ -4,7 +4,9 @@
       "Bash(uv venv:*)",
       "Bash(source:*)",
       "Bash(uv pip install:*)",
-      "Bash(uv sync:*)"
+      "Bash(uv sync:*)",
+      "Bash(uv run pytest:*)",
+      "Bash(uvx pyright:*)"
     ]
   },
   "hooks": {
@@ -15,6 +17,10 @@
           {
             "type": "command",
             "command": "uv run .claude/scripts/ruff-fix-file.py"
+          },
+          {
+            "type": "command",
+            "command": "uv run .claude/scripts/pyright-check-file.py"
           }
         ]
       },
@@ -24,6 +30,10 @@
           {
             "type": "command",
             "command": "uv run .claude/scripts/ruff-fix-file.py"
+          },
+          {
+            "type": "command",
+            "command": "uv run .claude/scripts/pyright-check-file.py"
           }
         ]
       }

@@ -6,16 +6,26 @@ from rich.console import Console
 from src.agent.router import process_tool_call
 from src.agent.state import AgentResponse, AgentState
 from src.agent.tools import get_tools
+from src.analysis.schema import extract_schema, format_schema_for_prompt
 from src.config import Config
 from src.errors.detection import detect_error, DetectedError
 
 console = Console()
 
-SYSTEM_PROMPT = """You are a data analysis assistant. You have access to a pandas DataFrame called `df`.
+SYSTEM_PROMPT_TEMPLATE = """You are a data analysis assistant. You have access to a pandas DataFrame called `df`.
 
 Generate and run code to answer the question.
 
-Be precise with financial calculations. If data doesn't exist, say so clearly."""
+Be precise with financial calculations. If data doesn't exist, say so clearly.
+
+{schema_section}"""
+
+
+def build_system_prompt(df: pd.DataFrame) -> str:
+    """Build the system prompt with schema information."""
+    schema = extract_schema(df)
+    schema_section = format_schema_for_prompt(schema)
+    return SYSTEM_PROMPT_TEMPLATE.format(schema_section=schema_section)
 
 
 def build_reflection_message(error: DetectedError) -> str:
@@ -71,7 +81,7 @@ def run_agent(
         response = state.client.messages.create(
             model=state.model,
             max_tokens=4096,
-            system=SYSTEM_PROMPT,
+            system=build_system_prompt(state.df),
             tools=get_tools(),
             messages=messages,
         )
@@ -146,7 +156,8 @@ def run_agent(
             # Check for errors in execute_code results and add reflection if needed
             for block in response.content:
                 if block.type == "tool_use" and block.name == "execute_code":
-                    code = block.input.get("code", "")
+                    block_input = block.input if isinstance(block.input, dict) else {}
+                    code = str(block_input.get("code", ""))
                     # Find the corresponding result
                     for result in tool_results:
                         if result["tool_use_id"] == block.id:

@@ -1,6 +1,7 @@
 # Guidelines
 
 - Ask for clarification if there is anything you are unsure about.
+- Update this doc with any key knowledge (e.g. architecture) that need to be kept in mind when working on this project.
 
 ## Project structure
 

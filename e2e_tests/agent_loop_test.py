@@ -20,6 +20,7 @@ from src.config import Config
 
 pytestmark = [
     pytest.mark.e2e,
+    pytest.mark.docker,
     pytest.mark.skipif(
         os.environ.get("ANTHROPIC_API_KEY") is None,
         reason="ANTHROPIC_API_KEY not set",

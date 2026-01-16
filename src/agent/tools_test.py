@@ -46,8 +46,10 @@ def test_execute_code_has_code_property() -> None:
     execute_code = next(t for t in tools if t["name"] == "execute_code")
 
     schema = execute_code["input_schema"]
-    assert "code" in schema["properties"]
-    assert "code" in schema["required"]
+    properties = schema.get("properties")
+    required = schema.get("required")
+    assert isinstance(properties, dict) and "code" in properties
+    assert isinstance(required, list) and "code" in required
 
 
 def test_tool_names_constant() -> None:

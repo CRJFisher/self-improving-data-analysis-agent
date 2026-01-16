@@ -1,4 +1,4 @@
-"""End-to-end tests using real Anthropic API calls.
+"""End-to-end tests for the agent loop using real Anthropic API calls.
 
 These tests use claude-haiku-4-5 to minimize costs.
 Requires ANTHROPIC_API_KEY environment variable.

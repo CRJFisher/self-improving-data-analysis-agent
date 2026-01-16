@@ -16,6 +16,7 @@ A self-improving data analysis chatbot that learns from mistakes and demonstrate
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/) package manager
 - Anthropic API key
+- Docker daemon running
 
 ### Installation
 
@@ -30,20 +31,6 @@ uv sync
 # Copy environment file and add your API key
 cp .env.example .env
 # Edit .env and add your ANTHROPIC_API_KEY
-```
-
-### Running the Agent
-
-**Web UI (Streamlit):**
-
-```bash
-uv run streamlit run streamlit_app.py
-```
-
-**CLI:**
-
-```bash
-uv run python -m src.main
 ```
 
 ### Running Tests

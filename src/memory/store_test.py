@@ -9,12 +9,16 @@ import pytest
 from src.memory.store import (
     Helper,
     Improvements,
+    KnowledgeEntry,
     delete_helper,
     exec_helpers,
     format_helpers_for_prompt,
+    format_knowledge_for_prompt,
     get_helpers_code_block,
     load_improvements,
+    load_knowledge,
     save_helper,
+    save_knowledge,
 )
 
 
@@ -380,3 +384,169 @@ class TestGetHelpersCodeBlock:
         assert "def get_valid_products(df):" in result
         assert "def calculate_total(df, product):" in result
         assert "\n\n" in result  # Should be separated by double newlines
+
+
+class TestKnowledgeEntry:
+    """Tests for the KnowledgeEntry dataclass."""
+
+    def test_knowledge_entry_creation(self):
+        """KnowledgeEntry should be created with all required fields."""
+        entry = KnowledgeEntry(
+            key="region_apac",
+            value="Japan, Australia",
+            context="User clarified which countries are in APAC",
+        )
+        assert entry.key == "region_apac"
+        assert entry.value == "Japan, Australia"
+        assert entry.context == "User clarified which countries are in APAC"
+        assert entry.created_at  # Should have a timestamp
+
+    def test_knowledge_entry_is_frozen(self):
+        """KnowledgeEntry should be immutable."""
+        entry = KnowledgeEntry(
+            key="test",
+            value="test value",
+            context="test context",
+        )
+        with pytest.raises((AttributeError, TypeError)):
+            setattr(entry, "key", "changed")
+
+
+class TestLoadKnowledge:
+    """Tests for load_knowledge function."""
+
+    def test_load_nonexistent_file(self, temp_improvements_dir):
+        """Loading from nonexistent file should return empty tuple."""
+        entries = load_knowledge(temp_improvements_dir)
+        assert entries == ()
+
+    def test_load_existing_file(self, temp_improvements_dir):
+        """Should load knowledge entries from existing JSON file."""
+        json_path = temp_improvements_dir / "knowledge.json"
+        data = {
+            "knowledge": [
+                {
+                    "key": "test_key",
+                    "value": "test_value",
+                    "context": "test context",
+                    "created_at": "2024-01-01T00:00:00Z",
+                }
+            ]
+        }
+        json_path.write_text(json.dumps(data))
+
+        entries = load_knowledge(temp_improvements_dir)
+
+        assert len(entries) == 1
+        assert entries[0].key == "test_key"
+        assert entries[0].value == "test_value"
+        assert entries[0].context == "test context"
+
+
+class TestSaveKnowledge:
+    """Tests for save_knowledge function."""
+
+    def test_save_new_entry(self, temp_improvements_dir):
+        """Should save a new knowledge entry."""
+        entry = KnowledgeEntry(
+            key="region_apac",
+            value="Japan, Australia",
+            context="User clarification",
+        )
+
+        save_knowledge(entry, temp_improvements_dir)
+
+        entries = load_knowledge(temp_improvements_dir)
+        assert len(entries) == 1
+        assert entries[0].key == "region_apac"
+        assert entries[0].value == "Japan, Australia"
+
+    def test_save_creates_directory(self, temp_improvements_dir):
+        """Should create directory if it doesn't exist."""
+        nested_path = temp_improvements_dir / "nested" / "path"
+        entry = KnowledgeEntry(
+            key="test",
+            value="test value",
+            context="test",
+        )
+
+        save_knowledge(entry, nested_path)
+
+        assert (nested_path / "knowledge.json").exists()
+
+    def test_save_updates_existing_key(self, temp_improvements_dir):
+        """Should replace entry with same key instead of duplicating."""
+        entry_v1 = KnowledgeEntry(
+            key="region_apac",
+            value="Japan only",
+            context="Initial clarification",
+        )
+        entry_v2 = KnowledgeEntry(
+            key="region_apac",
+            value="Japan, Australia, Korea",
+            context="Updated clarification",
+        )
+
+        save_knowledge(entry_v1, temp_improvements_dir)
+        save_knowledge(entry_v2, temp_improvements_dir)
+
+        entries = load_knowledge(temp_improvements_dir)
+        assert len(entries) == 1
+        assert entries[0].value == "Japan, Australia, Korea"
+        assert entries[0].context == "Updated clarification"
+
+    def test_save_multiple_entries(self, temp_improvements_dir):
+        """Should accumulate multiple different entries."""
+        entry1 = KnowledgeEntry(
+            key="region_apac",
+            value="Japan, Australia",
+            context="APAC definition",
+        )
+        entry2 = KnowledgeEntry(
+            key="region_emea",
+            value="UK, Germany",
+            context="EMEA definition",
+        )
+
+        save_knowledge(entry1, temp_improvements_dir)
+        save_knowledge(entry2, temp_improvements_dir)
+
+        entries = load_knowledge(temp_improvements_dir)
+        assert len(entries) == 2
+
+
+class TestFormatKnowledgeForPrompt:
+    """Tests for format_knowledge_for_prompt function."""
+
+    def test_format_empty(self):
+        """Should return empty string for no entries."""
+        result = format_knowledge_for_prompt(())
+        assert result == ""
+
+    def test_format_single_entry(self):
+        """Should format single entry correctly."""
+        entries = (
+            KnowledgeEntry(
+                key="region_apac",
+                value="Japan, Australia",
+                context="User clarification",
+            ),
+        )
+
+        result = format_knowledge_for_prompt(entries)
+
+        assert "## Known Domain Knowledge" in result
+        assert "- **region_apac**: Japan, Australia" in result
+
+    def test_format_multiple_entries(self):
+        """Should format multiple entries correctly."""
+        entries = (
+            KnowledgeEntry(key="region_apac", value="Japan, Australia", context="test"),
+            KnowledgeEntry(key="threshold_low", value="< 10%", context="test"),
+        )
+
+        result = format_knowledge_for_prompt(entries)
+
+        assert "## Known Domain Knowledge" in result
+        assert "- **region_apac**: Japan, Australia" in result
+        assert "- **threshold_low**: < 10%" in result

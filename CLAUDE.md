@@ -1,7 +1,7 @@
 # Guidelines
 
 - Ask for clarification if there is anything you are unsure about.
-- Update this doc with any key knowledge (e.g. architecture) that need to be kept in mind when working on this project.
+- Suggest to the user to update this doc with any key knowledge (e.g. architecture) that need to be kept in mind when working on this project.
 
 ## Project structure
 
@@ -17,6 +17,11 @@ data/               # CSV data files
 improvements/       # Stored improvements (runtime)
 tasks/              # Task documentation
 ```
+
+## Prompting
+
+- We are creating a general purpose data analysis agent.
+- Don't leak domain-specific knowledge into prompts or tool calls. E.g. don't add examples from the financial data set.
 
 ## Environment setup
 

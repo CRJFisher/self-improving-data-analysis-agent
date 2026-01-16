@@ -22,6 +22,9 @@ dependencies = [
 dev = [
     "ruff>=0.1.0",
 ]
+test = [
+    "scipy>=1.11.0",
+]
 
 [tool.ruff]
 line-length = 100

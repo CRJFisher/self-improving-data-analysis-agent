@@ -3,9 +3,36 @@ from rich.prompt import Prompt
 
 from src.agent.learning_loop import run_learning_loop
 from src.agent.loop import create_agent, reload_agent_state, run_agent_with_trajectory
+from src.agent.trajectory import with_feedback
 from src.config import load_config
 
 console = Console()
+
+
+def collect_feedback() -> str | None:
+    """Prompt user for feedback on the answer.
+
+    Returns:
+        Feedback string if provided, None otherwise.
+    """
+    console.print("\n[dim]Was this answer correct? (y/n/skip)[/dim]")
+    response = Prompt.ask(
+        "[bold]Feedback[/bold]",
+        choices=["y", "n", "skip", ""],
+        default="skip",
+        show_choices=False,
+    )
+
+    if response.lower() in ("y", "yes"):
+        return None  # No feedback needed - answer was correct
+
+    if response.lower() in ("n", "no"):
+        feedback = Prompt.ask("[bold]What was wrong or needs clarification?[/bold]")
+        if feedback.strip():
+            return feedback.strip()
+        return None
+
+    return None  # Skip - no feedback
 
 
 def main() -> None:
@@ -34,6 +61,12 @@ def main() -> None:
             console.print(f"[red]Error: {response.error}[/red]")
         else:
             console.print(f"\n[bold]Answer:[/bold] {response.answer}\n")
+
+        # Collect user feedback
+        feedback = collect_feedback()
+        if feedback:
+            trajectory = with_feedback(trajectory, feedback)
+            console.print("[dim]Feedback recorded for learning.[/dim]")
 
         # Run learning loop to potentially improve for next time
         with console.status("Learning..."):

@@ -2,7 +2,7 @@
 
 from anthropic.types import ToolParam
 
-TOOL_NAMES = ("save_helper",)
+TOOL_NAMES = ("save_helper", "save_knowledge")
 
 SAVE_HELPER_DESCRIPTION = """Save a learned helper function to the improvements store.
 
@@ -54,7 +54,41 @@ SAVE_HELPER_TOOL: ToolParam = {
     },
 }
 
-TOOLS: list[ToolParam] = [SAVE_HELPER_TOOL]
+SAVE_KNOWLEDGE_DESCRIPTION = """Save domain knowledge as a key-value pair.
+
+Use this for DEFINITIONS and FACTS that don't need code:
+- Category groupings or mappings clarified by the user
+- Threshold definitions provided by the user
+- Any term or concept the user has clarified
+
+If a key already exists, the value will be updated.
+
+Do NOT use this for reusable code - use save_helper instead."""
+
+SAVE_KNOWLEDGE_TOOL: ToolParam = {
+    "name": "save_knowledge",
+    "description": SAVE_KNOWLEDGE_DESCRIPTION,
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "key": {
+                "type": "string",
+                "description": "Unique key to identify this knowledge entry",
+            },
+            "value": {
+                "type": "string",
+                "description": "The knowledge value to store",
+            },
+            "context": {
+                "type": "string",
+                "description": "What triggered this learning (for audit trail)",
+            },
+        },
+        "required": ["key", "value", "context"],
+    },
+}
+
+TOOLS: list[ToolParam] = [SAVE_HELPER_TOOL, SAVE_KNOWLEDGE_TOOL]
 
 
 def get_tools() -> list[ToolParam]:

@@ -5,7 +5,15 @@ to improve future agent performance. It runs after each user query to capture
 learnings.
 """
 
-from src.agent.trajectory import Trajectory
+from src.agent.trajectory import (
+    AgentOutput,
+    ToolCall,
+    Trajectory,
+    UserFeedback,
+    UserInput,
+    had_error,
+    had_recovery,
+)
 from src.memory.store import Improvements, format_helpers_for_prompt
 
 TOOL_EDITOR_SYSTEM_PROMPT = """You are a Tool Editor agent that improves data analysis by creating reusable helper functions.
@@ -124,26 +132,72 @@ def calculate_ratio(df, numerator_filter: dict, denominator_filter: dict, value_
 
 {existing_helpers}
 
+## Trajectory to Review (chronological)
+
+{trajectory}
+
+**Summary:**
+- Had Error: {had_error}
+- Had Recovery: {had_recovery}
+
+## User Feedback Guidance
+
+**CRITICAL**: User feedback (shown as "User Feedback:" in trajectory) is the highest-value learning signal.
+
+1. **Corrections** - User says answer was wrong → Analyze WHY and create helper to prevent
+2. **Clarifications** - User clarifies a term or concept → Capture domain knowledge with save_knowledge
+
+## When to use save_knowledge vs save_helper
+
+- **save_helper**: For reusable CODE (functions with validation, logging)
+- **save_knowledge**: For DEFINITIONS and FACTS that don't need code
+  - Category groupings or mappings clarified by the user
+  - Threshold definitions provided by the user
+  - Any term or concept the user has clarified
+
+Knowledge is stored as key-value pairs. If a key already exists, the value will be updated.
+
 ## Your Task
 
-Review the trajectory below and decide whether to create or update any helpers.
+Review the trajectory above and decide whether to create or update any helpers or save any knowledge.
 
-- If you see a pattern worth capturing, use the save_helper tool
+- If you see a pattern worth capturing as code, use the save_helper tool
+- If you see domain knowledge worth capturing, use the save_knowledge tool
 - If a helper already exists but could be improved, save it with the same name (it will be replaced)
 - If nothing needs to be captured, just respond with "No helpers needed"
-
-## Trajectory to Review
-
-**Question:** {question}
-
-**Tool Calls:**
-{tool_calls}
-
-**Final Answer:** {final_answer}
-
-**Had Error:** {had_error}
-**Had Recovery:** {had_recovery}
 """
+
+
+def _truncate(text: str, max_len: int = 300) -> str:
+    """Truncate text with ellipsis if too long."""
+    if len(text) <= max_len:
+        return text
+    return text[:max_len] + "..."
+
+
+def format_trajectory_chronologically(trajectory: Trajectory) -> str:
+    """Format trajectory messages in chronological order."""
+    lines: list[str] = []
+    for i, msg in enumerate(trajectory.messages, 1):
+        if isinstance(msg, UserInput):
+            lines.append(f"{i}. **User:** {msg.content}")
+        elif isinstance(msg, ToolCall):
+            code = ""
+            if isinstance(msg.input, dict):
+                code = msg.input.get("code", "")
+            code = _truncate(code)
+            result = _truncate(msg.result, 200) if msg.result else "(no result)"
+            error_marker = " [ERROR]" if msg.is_error else ""
+            lines.append(f"{i}. **Tool Call ({msg.name}){error_marker}**")
+            if code:
+                lines.append(f"   ```python\n   {code}\n   ```")
+            lines.append(f"   Result: {result}")
+        elif isinstance(msg, AgentOutput):
+            answer = _truncate(msg.content) if msg.content else "(no answer)"
+            lines.append(f"{i}. **Agent:** {answer}")
+        elif isinstance(msg, UserFeedback):
+            lines.append(f"{i}. **User Feedback:** {msg.content}")
+    return "\n".join(lines)
 
 
 def build_tool_editor_prompt(
@@ -162,24 +216,18 @@ def build_tool_editor_prompt(
     if not existing_helpers:
         existing_helpers = "(No helpers created yet)"
 
-    # Format tool calls for display
-    tool_calls_str = ""
-    for i, tc in enumerate(trajectory.tool_calls, 1):
-        tool_calls_str += f"\n{i}. **{tc.name}**\n"
-        if tc.name == "execute_code":
-            code = tc.input.get("code", "")
-            tool_calls_str += f"   ```python\n   {code}\n   ```\n"
-        else:
-            tool_calls_str += f"   Input: {tc.input}\n"
-        tool_calls_str += f"   Result: {tc.result[:500]}{'...' if len(tc.result) > 500 else ''}\n"
-        if tc.is_error:
-            tool_calls_str += "   (ERROR)\n"
+    # Format trajectory chronologically
+    trajectory_str = format_trajectory_chronologically(trajectory)
+    if not trajectory_str:
+        trajectory_str = "(No messages in trajectory)"
+
+    # Summary info
+    error_flag = had_error(trajectory)
+    recovery_flag = had_recovery(trajectory)
 
     return TOOL_EDITOR_SYSTEM_PROMPT.format(
         existing_helpers=existing_helpers,
-        question=trajectory.question,
-        tool_calls=tool_calls_str or "(No tool calls made)",
-        final_answer=trajectory.final_answer or "(No answer yet)",
-        had_error=trajectory.had_error,
-        had_recovery=trajectory.had_recovery,
+        trajectory=trajectory_str,
+        had_error=error_flag,
+        had_recovery=recovery_flag,
     )

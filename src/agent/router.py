@@ -12,6 +12,7 @@ def process_tool_call(
     handler_map = {
         "execute_code": handlers.handle_execute_code,
         "save_helper": handlers.handle_save_helper,
+        "save_knowledge": handlers.handle_save_knowledge,
     }
 
     handler = handler_map.get(tool_name)

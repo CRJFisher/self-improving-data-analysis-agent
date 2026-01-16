@@ -19,7 +19,9 @@
       "Bash(DOCKER_HOST=unix:///Users/chuck/.docker/run/docker.sock uv run python:*)",
       "Bash(DOCKER_HOST=unix:///Users/chuck/.docker/run/docker.sock uv run pytest:*)",
       "Bash(docker context:*)",
-      "Bash(uvx ruff check:*)"
+      "Bash(uvx ruff check:*)",
+      "Bash(npx pyright:*)",
+      "Bash(head:*)"
     ]
   },
   "hooks": {

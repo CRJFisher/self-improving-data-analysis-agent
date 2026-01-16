@@ -1,8 +1,11 @@
 """Pytest configuration for e2e tests directory."""
 
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
+import anthropic
 from docker.errors import DockerException
 import pytest
 
@@ -36,3 +39,16 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "docker" in item.keywords:
             item.add_marker(skip_docker)
+
+
+@pytest.fixture
+def client() -> anthropic.Anthropic:
+    """Create Anthropic client."""
+    return anthropic.Anthropic()
+
+
+@pytest.fixture
+def temp_improvements_dir() -> Iterator[Path]:
+    """Create a temporary directory for improvements."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        yield Path(tmpdir)

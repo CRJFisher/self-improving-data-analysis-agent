@@ -7,7 +7,13 @@ from rich.console import Console
 
 from src.agent.router import process_tool_call
 from src.agent.state import AgentResponse, AgentState
-from src.agent.trajectory import Trajectory, ToolCall
+from src.agent.trajectory import (
+    AgentOutput,
+    Message,
+    ToolCall,
+    Trajectory,
+    UserInput,
+)
 from src.agent.user_interaction import build_user_interaction_prompt, get_tools
 from src.config import Config
 from src.errors.detection import detect_error, DetectedError
@@ -18,7 +24,9 @@ console = Console()
 
 def build_system_prompt(state: AgentState) -> str:
     """Build the system prompt with schema information and helpers."""
-    return build_user_interaction_prompt(state.df, state.improvements)
+    return build_user_interaction_prompt(
+        state.df, state.improvements, state.improvements_path
+    )
 
 
 def build_reflection_message(error: DetectedError) -> str:
@@ -214,9 +222,11 @@ def run_agent_with_trajectory(
     """Run the agent and return both response and trajectory.
 
     This is used by the learning loop to capture the full execution history.
+    The trajectory uses a message list format to capture the conversation
+    chronologically.
     """
     messages: list[MessageParam] = [{"role": "user", "content": question}]
-    tool_calls_recorded: list[ToolCall] = []
+    trajectory_messages: list[Message] = [UserInput(content=question)]
     empty_response_count = 0
     retry_count = 0
     last_error: DetectedError | None = None
@@ -234,18 +244,20 @@ def run_agent_with_trajectory(
             text_blocks = [b.text for b in response.content if b.type == "text"]
             final_text = "".join(text_blocks).strip()
 
-            if not final_text and tool_calls_recorded:
+            if not final_text and any(isinstance(m, ToolCall) for m in trajectory_messages):
                 empty_response_count += 1
                 if empty_response_count >= max_empty_responses:
                     agent_response = AgentResponse(
                         answer="",
                         error="Agent returned empty response multiple times",
-                        tool_calls=tuple({"name": tc.name, "input": tc.input} for tc in tool_calls_recorded),
+                        tool_calls=tuple(
+                            {"name": m.name, "input": m.input}
+                            for m in trajectory_messages
+                            if isinstance(m, ToolCall)
+                        ),
                     )
                     trajectory = Trajectory(
-                        question=question,
-                        tool_calls=tuple(tool_calls_recorded),
-                        final_answer="",
+                        messages=tuple(trajectory_messages),
                         error=last_error,
                         loop_error="Agent returned empty response multiple times",
                     )
@@ -255,14 +267,20 @@ def run_agent_with_trajectory(
                 messages.append({"role": "user", "content": "Please provide your answer based on the tool results above."})
                 continue
 
+            # Record final agent output
+            if final_text:
+                trajectory_messages.append(AgentOutput(content=final_text))
+
             agent_response = AgentResponse(
                 answer=final_text,
-                tool_calls=tuple({"name": tc.name, "input": tc.input} for tc in tool_calls_recorded),
+                tool_calls=tuple(
+                    {"name": m.name, "input": m.input}
+                    for m in trajectory_messages
+                    if isinstance(m, ToolCall)
+                ),
             )
             trajectory = Trajectory(
-                question=question,
-                tool_calls=tuple(tool_calls_recorded),
-                final_answer=final_text,
+                messages=tuple(trajectory_messages),
                 error=last_error,
             )
             return agent_response, trajectory
@@ -279,8 +297,8 @@ def run_agent_with_trajectory(
                         state, block.id, block.name, block_input
                     )
 
-                    # Record tool call for trajectory
-                    tool_calls_recorded.append(ToolCall(
+                    # Record tool call in trajectory
+                    trajectory_messages.append(ToolCall(
                         name=block.name,
                         input=block_input,
                         result=result.content,
@@ -333,9 +351,7 @@ def run_agent_with_trajectory(
         error="Max turns exceeded without final response",
     )
     trajectory = Trajectory(
-        question=question,
-        tool_calls=tuple(tool_calls_recorded),
-        final_answer="",
+        messages=tuple(trajectory_messages),
         error=last_error,
         loop_error="Max turns exceeded without final response",
     )

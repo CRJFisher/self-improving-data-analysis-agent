@@ -2,7 +2,7 @@
 
 from src.agent.state import AgentState
 from src.execution.sandbox import execute_sandboxed
-from src.memory.store import Helper, save_helper
+from src.memory.store import Helper, KnowledgeEntry, PendingHelper, save_helper, save_knowledge
 
 
 def handle_execute_code(state: AgentState, tool_input: dict) -> str:
@@ -89,3 +89,59 @@ def handle_save_helper(state: AgentState, tool_input: dict) -> str:
         return f"Error: Missing required field: {e}"
     except Exception as e:
         return f"Error saving helper: {e}"
+
+
+def handle_save_helper_pending(
+    tool_input: dict,
+    existing_helper_names: set[str],
+) -> tuple[str, PendingHelper]:
+    """Create a PendingHelper without persisting to disk.
+
+    Used during the learning loop to collect helpers before they are
+    verified by re-running the user-interaction agent.
+
+    Args:
+        tool_input: Tool input containing helper fields
+        existing_helper_names: Set of existing helper names (to determine if update)
+
+    Returns:
+        Tuple of (success message, PendingHelper)
+
+    Raises:
+        KeyError: If required field is missing
+    """
+    helper = Helper(
+        name=tool_input["name"],
+        category=tool_input["category"],
+        code=tool_input["code"],
+        description=tool_input["description"],
+        triggered_by=tool_input["triggered_by"],
+    )
+
+    is_update = helper.name in existing_helper_names
+    pending = PendingHelper(helper=helper, is_update=is_update)
+
+    action = "updated" if is_update else "created"
+    return f"Helper '{helper.name}' {action} (pending verification).", pending
+
+
+def handle_save_knowledge(state: AgentState, tool_input: dict) -> str:
+    """Save domain knowledge as a key-value pair.
+
+    Creates or updates a knowledge entry based on the tool input.
+    If an entry with the same key already exists, it is replaced.
+    """
+    try:
+        entry = KnowledgeEntry(
+            key=tool_input["key"],
+            value=tool_input["value"],
+            context=tool_input["context"],
+        )
+
+        save_knowledge(entry, state.improvements_path)
+
+        return f"Knowledge saved: '{entry.key}' = {entry.value}"
+    except KeyError as e:
+        return f"Error: Missing required field: {e}"
+    except Exception as e:
+        return f"Error saving knowledge: {e}"

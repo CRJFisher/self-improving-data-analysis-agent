@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import docker
-from docker.errors import APIError, ImageNotFound
+from docker.errors import APIError, DockerException, ImageNotFound
 
 # Constants for container configuration
 DEFAULT_IMAGE = "ageemo-sandbox:latest"
@@ -44,7 +44,7 @@ def create_docker_client() -> docker.DockerClient:
         client = docker.from_env()
         client.ping()
         return client
-    except docker.errors.DockerException:
+    except DockerException:
         pass
 
     # On macOS, try Docker Desktop socket location

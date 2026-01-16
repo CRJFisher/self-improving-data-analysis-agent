@@ -10,7 +10,7 @@ import pytest
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-from src.execution.docker_runner import create_docker_client
+from src.execution.docker_runner import create_docker_client  # noqa: E402
 
 
 def is_docker_available() -> bool:

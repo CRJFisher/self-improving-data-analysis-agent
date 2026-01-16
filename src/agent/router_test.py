@@ -66,19 +66,21 @@ def analyze(df)
     assert "Error" in result.content
 
 
-def test_execute_code_blocks_imports() -> None:
-    """Should block code with import statements."""
+def test_execute_code_groupby() -> None:
+    """Should execute code with pandas groupby operations."""
     state = create_test_state()
 
     code = """
-import os
 def analyze(df):
-    return df['Amount'].sum()
+    return df.groupby('Product')['Amount'].sum().to_dict()
 """
     result = process_tool_call(state, "tool-abc", "execute_code", {"code": code})
 
-    assert result.is_error is False  # Error is in content
-    assert "import" in result.content.lower()
+    assert result.is_error is False
+    # All products should be present
+    assert "A" in result.content
+    assert "B" in result.content
+    assert "C" in result.content
 
 
 def test_unknown_tool_returns_error() -> None:

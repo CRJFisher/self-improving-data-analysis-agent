@@ -12,7 +12,14 @@
       "Bash(uv run python3:*)",
       "Bash(uv run pyright:*)",
       "Bash(uv run:*)",
-      "Bash(echo:*)"
+      "Bash(echo:*)",
+      "Bash(xargs ls:*)",
+      "Bash(ls:*)",
+      "Bash(docker build:*)",
+      "Bash(DOCKER_HOST=unix:///Users/chuck/.docker/run/docker.sock uv run python:*)",
+      "Bash(DOCKER_HOST=unix:///Users/chuck/.docker/run/docker.sock uv run pytest:*)",
+      "Bash(docker context:*)",
+      "Bash(uvx ruff check:*)"
     ]
   },
   "hooks": {
@@ -20,10 +27,6 @@
       {
         "matcher": "Edit",
         "hooks": [
-          {
-            "type": "command",
-            "command": "uv run .claude/scripts/ruff-fix-file.py"
-          },
           {
             "type": "command",
             "command": "uv run .claude/scripts/pyright-check-file.py"
@@ -35,10 +38,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run .claude/scripts/ruff-fix-file.py"
-          },
-          {
-            "type": "command",
             "command": "uv run .claude/scripts/pyright-check-file.py"
           }
         ]
@@ -48,6 +47,10 @@
       {
         "matcher": "",
         "hooks": [
+          {
+            "type": "command",
+            "command": "uvx ruff check --fix ."
+          },
           {
             "type": "command",
             "command": "uv run .claude/scripts/python-quality-check.py"

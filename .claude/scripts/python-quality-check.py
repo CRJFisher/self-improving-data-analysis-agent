@@ -51,8 +51,9 @@ def main() -> int:
     pyright_ok = run_pyright()
 
     if not ruff_ok or not pyright_ok:
-        print("\nBLOCK: Quality checks failed. Please fix the issues above before stopping.")
-        return 1
+        print("\nQuality checks failed. Please fix the issues above.", file=sys.stderr)
+        # Exit code 2 = blocking error (feeds back to Claude)
+        return 2
 
     print("\nAll Python quality checks passed!")
     return 0

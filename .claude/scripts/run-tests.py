@@ -19,10 +19,10 @@ def find_test_files() -> list[Path]:
 
 
 def run_pytest() -> bool:
-    """Run pytest using uvx."""
+    """Run pytest using uv run (within project venv)."""
     print("=== Running pytest ===")
     result = subprocess.run(
-        ["uvx", "pytest", "-v"],
+        ["uv", "run", "pytest", "-v"],
         capture_output=False,
     )
     return result.returncode == 0
@@ -37,8 +37,9 @@ def main() -> int:
         return 0
 
     if not run_pytest():
-        print("\nBLOCK: pytest found test failures. Please fix them before stopping.")
-        return 1
+        print("\npytest found test failures. Please fix them.", file=sys.stderr)
+        # Exit code 2 = blocking error (feeds back to Claude)
+        return 2
 
     print("\nAll tests passed!")
     return 0

@@ -1,35 +1,35 @@
 #!/usr/bin/env python3
 """Run ruff fix on a specific file after edit.
 
-Uses uv to run ruff without installing it globally.
+Uses uvx to run ruff without installing it globally.
+Reads file path from hook JSON input via stdin.
 """
 # /// script
 # requires-python = ">=3.11"
 # ///
 
-import os
+import json
 import subprocess
 import sys
 
 
 def main() -> int:
     """Main entry point."""
-    # Get file paths from environment variable set by Claude Code hooks
-    file_paths_str = os.environ.get("CLAUDE_FILE_PATHS", "")
+    # Read hook input from stdin (JSON format)
+    try:
+        input_data = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        return 0  # No valid input, nothing to check
 
-    if not file_paths_str:
-        return 0
+    # Extract file path from tool_input
+    file_path = input_data.get("tool_input", {}).get("file_path", "")
 
-    # Handle multiple file paths (newline-separated)
-    file_paths = [p.strip() for p in file_paths_str.split("\n") if p.strip()]
-    python_files = [p for p in file_paths if p.endswith(".py")]
+    if not file_path or not file_path.endswith(".py"):
+        return 0  # Not a Python file, skip
 
-    if not python_files:
-        return 0
-
-    # Run ruff fix on all Python files
+    # Run ruff fix on the file (auto-fix issues)
     subprocess.run(
-        ["uvx", "ruff", "check", "--fix", *python_files],
+        ["uvx", "ruff", "check", "--fix", file_path],
         capture_output=True,  # Suppress output for auto-fix
     )
 

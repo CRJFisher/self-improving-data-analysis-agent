@@ -7,14 +7,51 @@ from src.agent.router import process_tool_call
 from src.agent.state import AgentResponse, AgentState
 from src.agent.tools import get_tools
 from src.config import Config
+from src.errors.detection import detect_error, DetectedError
 
 console = Console()
 
-SYSTEM_PROMPT = """You are a helpful data analysis assistant. You have access to a financial dataset and can analyze it to answer questions.
+SYSTEM_PROMPT = """You are a data analysis assistant. You have access to a pandas DataFrame called `df`.
 
-Think step by step and make a plan for how to answer the question using the available tools, including generating code to execute bespoke analysis.
+Generate and run code to answer the question.
 
-Be precise with financial calculations and clearly state any assumptions."""
+Be precise with financial calculations. If data doesn't exist, say so clearly."""
+
+
+def build_reflection_message(error: DetectedError) -> str:
+    """Build a reflection message to help the agent recover from an error."""
+    if error.error_type == "empty_result":
+        return f"""Your code returned empty/no results.
+
+**Code executed:**
+```python
+{error.code_executed}
+```
+
+**Result:**
+{error.result_content}
+
+This might be because:
+1. Filter conditions don't match any data - check what values actually exist in the columns
+2. Column names might be at wrong level
+3. The combination of filters might be too restrictive
+
+Please explore the data to understand what values exist, then try a different approach."""
+
+    elif error.error_type == "execution_error":
+        return f"""Your code had an error.
+
+**Code executed:**
+```python
+{error.code_executed}
+```
+
+**Error:**
+{error.result_content}
+
+Please fix the error and try again."""
+
+    return error.result_content
 
 
 def run_agent(
@@ -22,11 +59,13 @@ def run_agent(
     question: str,
     max_turns: int = 10,
     max_empty_responses: int = 2,
+    max_retries_per_error: int = 1,
 ) -> AgentResponse:
     """Main agentic loop - process a question and return an answer."""
     messages: list[MessageParam] = [{"role": "user", "content": question}]
     tool_calls_made: list[dict] = []
     empty_response_count = 0
+    retry_count = 0  # Track retries for error recovery
 
     for _ in range(max_turns):
         response = state.client.messages.create(
@@ -103,6 +142,26 @@ def run_agent(
             # Add assistant response and tool results to messages
             messages.append({"role": "assistant", "content": response.content})
             messages.append({"role": "user", "content": tool_results})
+
+            # Check for errors in execute_code results and add reflection if needed
+            for block in response.content:
+                if block.type == "tool_use" and block.name == "execute_code":
+                    code = block.input.get("code", "")
+                    # Find the corresponding result
+                    for result in tool_results:
+                        if result["tool_use_id"] == block.id:
+                            error = detect_error(result["content"], code)
+                            if error and retry_count < max_retries_per_error:
+                                retry_count += 1
+                                reflection = build_reflection_message(error)
+                                console.print(
+                                    f"[yellow]Error detected, adding reflection (retry {retry_count}/{max_retries_per_error})[/yellow]"
+                                )
+                                messages.append({"role": "user", "content": reflection})
+                            elif not error:
+                                # Reset retry count on success
+                                retry_count = 0
+                            break
 
     return AgentResponse(
         answer="",

@@ -1,4 +1,4 @@
-from src.agent.tools import get_tools, TOOL_NAMES
+from src.agent.user_interaction import get_tools, TOOL_NAMES
 
 
 def test_get_tools_returns_list() -> None:

@@ -11,6 +11,7 @@ def process_tool_call(
     """Route tool call to appropriate handler."""
     handler_map = {
         "execute_code": handlers.handle_execute_code,
+        "save_helper": handlers.handle_save_helper,
     }
 
     handler = handler_map.get(tool_name)

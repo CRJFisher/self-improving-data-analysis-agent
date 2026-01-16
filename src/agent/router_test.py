@@ -1,9 +1,12 @@
+from pathlib import Path
+import tempfile
 from unittest.mock import MagicMock
 
 import pandas as pd
 
 from src.agent.router import process_tool_call
 from src.agent.state import AgentState
+from src.memory.store import Improvements
 
 
 def create_test_state() -> AgentState:
@@ -14,7 +17,8 @@ def create_test_state() -> AgentState:
     })
     return AgentState(
         df=df,
-        improvements=(),
+        improvements=Improvements(helpers=()),
+        improvements_path=Path(tempfile.gettempdir()) / "test_improvements",
         client=MagicMock(),
         model="test-model",
     )

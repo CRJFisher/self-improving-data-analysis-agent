@@ -1,7 +1,10 @@
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import anthropic
 import pandas as pd
+
+from src.memory.store import Improvements
 
 
 @dataclass(frozen=True)
@@ -9,7 +12,8 @@ class AgentState:
     """Immutable agent state passed through the loop."""
 
     df: pd.DataFrame
-    improvements: tuple[dict, ...]
+    improvements: Improvements
+    improvements_path: Path
     client: anthropic.Anthropic
     model: str
 

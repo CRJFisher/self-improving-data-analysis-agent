@@ -1,7 +1,8 @@
 from rich.console import Console
 from rich.prompt import Prompt
 
-from src.agent.loop import create_agent, run_agent
+from src.agent.learning_loop import run_learning_loop
+from src.agent.loop import create_agent, reload_agent_state, run_agent_with_trajectory
 from src.config import load_config
 
 console = Console()
@@ -16,6 +17,8 @@ def main() -> None:
     state = create_agent(config)
 
     console.print(f"[green]Loaded {len(state.df)} rows of data[/green]")
+    if state.improvements.helpers:
+        console.print(f"[green]Loaded {len(state.improvements.helpers)} learned helpers[/green]")
     console.print("Type 'quit' to exit.\n")
 
     while True:
@@ -25,12 +28,24 @@ def main() -> None:
             break
 
         with console.status("Thinking..."):
-            response = run_agent(state, question)
+            response, trajectory = run_agent_with_trajectory(state, question)
 
         if response.error:
             console.print(f"[red]Error: {response.error}[/red]")
         else:
             console.print(f"\n[bold]Answer:[/bold] {response.answer}\n")
+
+        # Run learning loop to potentially improve for next time
+        with console.status("Learning..."):
+            learning_result = run_learning_loop(state, trajectory)
+
+        if learning_result.helpers_created or learning_result.helpers_updated:
+            console.print(
+                f"[dim]Learned: created {len(learning_result.helpers_created)} helpers, "
+                f"updated {len(learning_result.helpers_updated)} helpers[/dim]"
+            )
+            # Reload state with new improvements
+            state = reload_agent_state(state)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from src.agent.state import AgentState
 from src.execution.sandbox import execute_sandboxed
+from src.memory.store import Helper, save_helper
 
 
 def handle_execute_code(state: AgentState, tool_input: dict) -> str:
@@ -64,3 +65,27 @@ def _format_result(value) -> str:
         return "{\n" + "\n".join(lines) + "\n}"
 
     return str(value)
+
+
+def handle_save_helper(state: AgentState, tool_input: dict) -> str:
+    """Save a learned helper function to the improvements store.
+
+    Creates or updates a helper function based on the tool input.
+    If a helper with the same name already exists, it is replaced.
+    """
+    try:
+        helper = Helper(
+            name=tool_input["name"],
+            category=tool_input["category"],
+            code=tool_input["code"],
+            description=tool_input["description"],
+            triggered_by=tool_input["triggered_by"],
+        )
+
+        save_helper(helper, state.improvements_path)
+
+        return f"Helper '{helper.name}' saved successfully to improvements store."
+    except KeyError as e:
+        return f"Error: Missing required field: {e}"
+    except Exception as e:
+        return f"Error saving helper: {e}"

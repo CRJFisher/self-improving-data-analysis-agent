@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import anthropic
 from anthropic.types import MessageParam
 import pandas as pd
@@ -5,27 +7,18 @@ from rich.console import Console
 
 from src.agent.router import process_tool_call
 from src.agent.state import AgentResponse, AgentState
-from src.agent.tools import get_tools
-from src.analysis.schema import extract_schema, format_schema_for_prompt
+from src.agent.trajectory import Trajectory, ToolCall
+from src.agent.user_interaction import build_user_interaction_prompt, get_tools
 from src.config import Config
 from src.errors.detection import detect_error, DetectedError
+from src.memory.store import load_improvements as load_improvements_from_store
 
 console = Console()
 
-SYSTEM_PROMPT_TEMPLATE = """You are a data analysis assistant. You have access to a pandas DataFrame called `df`.
 
-Generate and run code to answer the question.
-
-Be precise with financial calculations. If data doesn't exist, say so clearly.
-
-{schema_section}"""
-
-
-def build_system_prompt(df: pd.DataFrame) -> str:
-    """Build the system prompt with schema information."""
-    schema = extract_schema(df)
-    schema_section = format_schema_for_prompt(schema)
-    return SYSTEM_PROMPT_TEMPLATE.format(schema_section=schema_section)
+def build_system_prompt(state: AgentState) -> str:
+    """Build the system prompt with schema information and helpers."""
+    return build_user_interaction_prompt(state.df, state.improvements)
 
 
 def build_reflection_message(error: DetectedError) -> str:
@@ -81,7 +74,7 @@ def run_agent(
         response = state.client.messages.create(
             model=state.model,
             max_tokens=4096,
-            system=build_system_prompt(state.df),
+            system=build_system_prompt(state),
             tools=get_tools(),
             messages=messages,
         )
@@ -184,17 +177,166 @@ def create_agent(config: Config) -> AgentState:
     """Initialize agent state from configuration."""
     df = pd.read_csv(config.data_path)
     client = anthropic.Anthropic()  # Reads ANTHROPIC_API_KEY from environment
-    improvements = load_improvements(config.improvements_path)
+    improvements_path = Path(config.improvements_path)
+    improvements = load_improvements_from_store(improvements_path)
 
     return AgentState(
         df=df,
-        improvements=tuple(improvements),
+        improvements=improvements,
+        improvements_path=improvements_path,
         client=client,
         model=config.claude_model,
     )
 
 
-def load_improvements(path: str) -> list[dict]:
-    """Load improvements from storage. Stub for Task 06."""
-    # Will be implemented in Task 06
-    return []
+def reload_agent_state(state: AgentState) -> AgentState:
+    """Reload agent state with fresh improvements from disk.
+
+    Used after the learning loop modifies improvements.
+    """
+    improvements = load_improvements_from_store(state.improvements_path)
+    return AgentState(
+        df=state.df,
+        improvements=improvements,
+        improvements_path=state.improvements_path,
+        client=state.client,
+        model=state.model,
+    )
+
+
+def run_agent_with_trajectory(
+    state: AgentState,
+    question: str,
+    max_turns: int = 10,
+    max_empty_responses: int = 2,
+    max_retries_per_error: int = 1,
+) -> tuple[AgentResponse, Trajectory]:
+    """Run the agent and return both response and trajectory.
+
+    This is used by the learning loop to capture the full execution history.
+    """
+    messages: list[MessageParam] = [{"role": "user", "content": question}]
+    tool_calls_recorded: list[ToolCall] = []
+    empty_response_count = 0
+    retry_count = 0
+    last_error: DetectedError | None = None
+
+    for _ in range(max_turns):
+        response = state.client.messages.create(
+            model=state.model,
+            max_tokens=4096,
+            system=build_system_prompt(state),
+            tools=get_tools(),
+            messages=messages,
+        )
+
+        if response.stop_reason == "end_turn":
+            text_blocks = [b.text for b in response.content if b.type == "text"]
+            final_text = "".join(text_blocks).strip()
+
+            if not final_text and tool_calls_recorded:
+                empty_response_count += 1
+                if empty_response_count >= max_empty_responses:
+                    agent_response = AgentResponse(
+                        answer="",
+                        error="Agent returned empty response multiple times",
+                        tool_calls=tuple({"name": tc.name, "input": tc.input} for tc in tool_calls_recorded),
+                    )
+                    trajectory = Trajectory(
+                        question=question,
+                        tool_calls=tuple(tool_calls_recorded),
+                        final_answer="",
+                        error=last_error,
+                        loop_error="Agent returned empty response multiple times",
+                    )
+                    return agent_response, trajectory
+
+                messages.append({"role": "assistant", "content": response.content})
+                messages.append({"role": "user", "content": "Please provide your answer based on the tool results above."})
+                continue
+
+            agent_response = AgentResponse(
+                answer=final_text,
+                tool_calls=tuple({"name": tc.name, "input": tc.input} for tc in tool_calls_recorded),
+            )
+            trajectory = Trajectory(
+                question=question,
+                tool_calls=tuple(tool_calls_recorded),
+                final_answer=final_text,
+                error=last_error,
+            )
+            return agent_response, trajectory
+
+        if response.stop_reason == "tool_use":
+            tool_results = []
+            for block in response.content:
+                if block.type == "tool_use":
+                    console.print(f"[cyan]Tool:[/cyan] {block.name}")
+                    block_input = block.input if isinstance(block.input, dict) else {}
+                    console.print(f"[dim]Input: {block_input}[/dim]")
+
+                    result = process_tool_call(
+                        state, block.id, block.name, block_input
+                    )
+
+                    # Record tool call for trajectory
+                    tool_calls_recorded.append(ToolCall(
+                        name=block.name,
+                        input=block_input,
+                        result=result.content,
+                        is_error=result.is_error,
+                    ))
+
+                    if result.is_error:
+                        console.print(f"[red]Error: {result.content}[/red]")
+                    else:
+                        display_content = result.content
+                        if len(display_content) > 100:
+                            display_content = display_content[:100] + "..."
+                        console.print(f"[green]Result: {display_content}[/green]")
+
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": result.tool_use_id,
+                        "content": result.content,
+                        "is_error": result.is_error,
+                    })
+                elif block.type == "text":
+                    console.print(f"[dim]Agent: {block.text}[/dim]")
+
+            messages.append({"role": "assistant", "content": response.content})
+            messages.append({"role": "user", "content": tool_results})
+
+            # Error detection and reflection
+            for block in response.content:
+                if block.type == "tool_use" and block.name == "execute_code":
+                    block_input = block.input if isinstance(block.input, dict) else {}
+                    code = str(block_input.get("code", ""))
+                    for tr in tool_results:
+                        if tr["tool_use_id"] == block.id:
+                            error = detect_error(str(tr["content"]), code)
+                            if error:
+                                last_error = error
+                                if retry_count < max_retries_per_error:
+                                    retry_count += 1
+                                    reflection = build_reflection_message(error)
+                                    console.print(
+                                        f"[yellow]Error detected, adding reflection (retry {retry_count}/{max_retries_per_error})[/yellow]"
+                                    )
+                                    messages.append({"role": "user", "content": reflection})
+                            else:
+                                retry_count = 0
+                            break
+
+    agent_response = AgentResponse(
+        answer="",
+        error="Max turns exceeded without final response",
+    )
+    trajectory = Trajectory(
+        question=question,
+        tool_calls=tuple(tool_calls_recorded),
+        final_answer="",
+        error=last_error,
+        loop_error="Max turns exceeded without final response",
+    )
+    return agent_response, trajectory

@@ -1,10 +1,13 @@
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+import tempfile
 
 import pandas as pd
 import pytest
 
-from src.agent.loop import run_agent, create_agent, load_improvements
+from src.agent.loop import run_agent, create_agent
 from src.agent.state import AgentState
+from src.memory.store import Improvements, load_improvements
 
 
 def create_test_state(mock_client: MagicMock) -> AgentState:
@@ -15,7 +18,8 @@ def create_test_state(mock_client: MagicMock) -> AgentState:
     })
     return AgentState(
         df=df,
-        improvements=(),
+        improvements=Improvements(helpers=()),
+        improvements_path=Path(tempfile.gettempdir()) / "test_improvements",
         client=mock_client,
         model="test-model",
     )
@@ -115,11 +119,12 @@ def test_run_agent_multiple_tool_calls() -> None:
     assert response.tool_calls[1]["name"] == "analyze_data"
 
 
-def test_load_improvements_returns_empty_list() -> None:
-    """load_improvements should return empty list (stub for now)."""
-    improvements = load_improvements("improvements/")
+def test_load_improvements_returns_empty_for_nonexistent() -> None:
+    """load_improvements should return empty Improvements for nonexistent path."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        improvements = load_improvements(Path(tmpdir))
 
-    assert improvements == []
+    assert improvements.helpers == ()
 
 
 def test_create_agent_loads_data(monkeypatch: pytest.MonkeyPatch) -> None:

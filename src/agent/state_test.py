@@ -1,10 +1,13 @@
 from dataclasses import FrozenInstanceError
+from pathlib import Path
+import tempfile
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
 from src.agent.state import AgentState, AgentResponse, ToolResult
+from src.memory.store import Helper, Improvements
 
 
 def test_agent_state_is_frozen() -> None:
@@ -14,7 +17,8 @@ def test_agent_state_is_frozen() -> None:
 
     state = AgentState(
         df=df,
-        improvements=(),
+        improvements=Improvements(helpers=()),
+        improvements_path=Path(tempfile.gettempdir()) / "test_improvements",
         client=client,
         model="test-model",
     )
@@ -27,17 +31,25 @@ def test_agent_state_creation() -> None:
     """AgentState should be created with required fields."""
     df = pd.DataFrame({"col1": [1, 2], "col2": ["a", "b"]})
     client = MagicMock()
-    improvements = ({"type": "helper", "content": "test"},)
+    helper = Helper(
+        name="test_helper",
+        category="discovery",
+        code="def test_helper(df): pass",
+        description="test",
+        triggered_by="test",
+    )
+    improvements = Improvements(helpers=(helper,))
 
     state = AgentState(
         df=df,
         improvements=improvements,
+        improvements_path=Path(tempfile.gettempdir()) / "test_improvements",
         client=client,
         model="claude-sonnet-4-5",
     )
 
     assert len(state.df) == 2
-    assert state.improvements == improvements
+    assert len(state.improvements.helpers) == 1
     assert state.model == "claude-sonnet-4-5"
 
 

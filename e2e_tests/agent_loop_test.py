@@ -8,6 +8,7 @@ allowing the agent to learn and improve as it progresses.
 """
 
 import os
+import re
 from dataclasses import dataclass
 
 import pytest
@@ -34,6 +35,7 @@ class SampleQuestion:
     description: str
     difficulty: str
     max_turns: int
+    expected_answer: float | str | None = None  # Expected numeric or text answer
     expected_error_phrases: list[str] | None = None  # For trick questions
 
 
@@ -45,12 +47,14 @@ SAMPLE_QUESTIONS = [
         description="Basic filtering by product, country, quarter, year, and financial line item",
         difficulty="easy",
         max_turns=5,
+        expected_answer=1344323.16,
     ),
     SampleQuestion(
         question="How much did the company spend on Marketing Expenses globally in Q2 2023?",
         description="Filtering and aggregation across all countries",
         difficulty="easy",
         max_turns=5,
+        expected_answer=1694527.61,
     ),
     # Medium - multi-step aggregation
     SampleQuestion(
@@ -58,12 +62,14 @@ SAMPLE_QUESTIONS = [
         description="Understanding Net Revenue = Gross Revenue + Returns + Revenue Adjustments",
         difficulty="medium",
         max_turns=7,
+        expected_answer=23056772.27,
     ),
     SampleQuestion(
         question="What was the year-over-year growth in total OPEX between Q1 2022 and Q1 2023?",
         description="Multi-quarter comparison, percentage calculations, aggregating OPEX subcategories",
         difficulty="medium",
         max_turns=7,
+        expected_answer=2.84,  # percentage
     ),
     # Hard - complex analysis
     SampleQuestion(
@@ -71,12 +77,14 @@ SAMPLE_QUESTIONS = [
         description="Calculating Operating Margin = (Revenue - COGS - OPEX) / Revenue",
         difficulty="hard",
         max_turns=7,
+        expected_answer="Product C",  # -22.19% margin (all products have negative margins)
     ),
     SampleQuestion(
         question="What was the foreign exchange impact for Product C across all countries in 2024?",
         description="Filtering specific line items, aggregating across quarters/countries",
         difficulty="hard",
         max_turns=7,
+        expected_answer=35095.60,
     ),
     # Very hard - edge cases
     SampleQuestion(
@@ -84,6 +92,7 @@ SAMPLE_QUESTIONS = [
         description="Multi-year aggregation, percentage calculations",
         difficulty="very_hard",
         max_turns=10,
+        expected_answer="44.04% -> 43.66%",  # 2020: 44.04%, 2024: 43.66%, change: -0.38pp
     ),
     # Trick questions - error detection
     SampleQuestion(
@@ -101,6 +110,23 @@ SAMPLE_QUESTIONS = [
         expected_error_phrases=["not in dataset", "does not exist", "no such", "headcount expenses"],
     ),
 ]
+
+
+def extract_numbers(text: str) -> list[float]:
+    """Extract all numeric values from text, handling currency formatting."""
+    # Match numbers with optional currency symbols, commas, and decimals
+    pattern = r"[\$€£]?\s*-?[\d,]+\.?\d*"
+    matches = re.findall(pattern, text)
+    numbers = []
+    for match in matches:
+        # Remove currency symbols, spaces, and commas
+        cleaned = re.sub(r"[\$€£,\s]", "", match)
+        if cleaned and cleaned not in ("", "-", "."):
+            try:
+                numbers.append(float(cleaned))
+            except ValueError:
+                pass
+    return numbers
 
 
 def validate_response(
@@ -121,6 +147,41 @@ def validate_response(
         assert any(
             phrase in answer_lower for phrase in question.expected_error_phrases
         ), f"{prefix} Expected answer to mention one of {question.expected_error_phrases}, got: {response.answer}"
+
+    # Validate expected answer
+    if question.expected_answer is not None:
+        if isinstance(question.expected_answer, float):
+            # For numeric answers, extract numbers and check if expected is present
+            numbers = extract_numbers(response.answer)
+            # Allow 0.5% tolerance for floating point comparisons
+            tolerance = abs(question.expected_answer) * 0.005
+            found = any(
+                abs(n - question.expected_answer) <= tolerance for n in numbers
+            )
+            assert found, (
+                f"{prefix} Expected answer containing ~{question.expected_answer}, "
+                f"found numbers: {numbers}, answer: {response.answer}"
+            )
+        elif isinstance(question.expected_answer, str):
+            # For string answers, check if the expected text appears in the answer
+            # Handle special case of percentage comparisons like "44.04% -> 43.66%"
+            if "->" in question.expected_answer:
+                parts = question.expected_answer.replace("%", "").split("->")
+                expected_values = [float(p.strip()) for p in parts]
+                numbers = extract_numbers(response.answer)
+                # Check both percentages are present with tolerance
+                for expected in expected_values:
+                    found = any(abs(n - expected) <= 0.1 for n in numbers)
+                    assert found, (
+                        f"{prefix} Expected answer containing ~{expected}%, "
+                        f"found numbers: {numbers}, answer: {response.answer}"
+                    )
+            else:
+                # Simple substring match (case-insensitive)
+                assert question.expected_answer.lower() in response.answer.lower(), (
+                    f"{prefix} Expected answer containing '{question.expected_answer}', "
+                    f"got: {response.answer}"
+                )
 
 
 def test_progressive_questions() -> None:

@@ -1,44 +1,66 @@
+"""Tool handlers for agent tool calls."""
+
 from src.agent.state import AgentState
+from src.execution.sandbox import execute_sandboxed
 
 
-def handle_analyze_data(state: AgentState, tool_input: dict) -> str:
-    """Stub: Will be implemented in Task 03 & 04."""
-    question = tool_input.get("question", "no question provided")
-    approach = tool_input.get("approach", "no approach provided")
-    return f"[STUB] Would analyze: {question}\nApproach: {approach}"
+def handle_execute_code(state: AgentState, tool_input: dict) -> str:
+    """Execute Python code in a sandboxed environment.
+
+    The code must define an `analyze(df)` function that takes the dataframe
+    and returns the result.
+    """
+    code = tool_input.get("code", "")
+
+    if not code.strip():
+        return "Error: No code provided"
+
+    result = execute_sandboxed(code, state.df)
+
+    if result.success:
+        formatted_value = _format_result(result.value)
+        # Include print output if any was captured
+        if result.printed_output:
+            return f"{result.printed_output}\n\nResult: {formatted_value}"
+        return f"Result: {formatted_value}"
+    else:
+        # Include any print output even on error (helpful for debugging)
+        if result.printed_output:
+            return f"{result.printed_output}\n\nError: {result.error}"
+        return f"Error: {result.error}"
 
 
-def handle_get_schema(state: AgentState, tool_input: dict) -> str:
-    """Return schema information about the dataframe."""
-    columns = list(state.df.columns)
-    dtypes = {col: str(dtype) for col, dtype in state.df.dtypes.items()}
-    sample = state.df.head(3).to_string()
-    row_count = len(state.df)
+def _format_result(value) -> str:
+    """Format the result value for display."""
+    if value is None:
+        return "No result returned (function returned None)"
 
-    return (
-        f"Row count: {row_count}\n"
-        f"Columns: {columns}\n"
-        f"Types: {dtypes}\n"
-        f"Sample:\n{sample}"
-    )
+    # Handle pandas types
+    try:
+        import pandas as pd
 
+        if isinstance(value, pd.DataFrame):
+            if len(value) > 20:
+                return f"DataFrame with {len(value)} rows:\n{value.head(20).to_string()}\n... (truncated)"
+            return value.to_string()
 
-def handle_validate_result(state: AgentState, tool_input: dict) -> str:
-    """Stub: Will be implemented in Task 05."""
-    result = tool_input.get("result", "no result provided")
-    question = tool_input.get("question", "no question provided")
-    return f"[STUB] Would validate result: {result}\nFor question: {question}"
+        if isinstance(value, pd.Series):
+            if len(value) > 20:
+                return f"Series with {len(value)} items:\n{value.head(20).to_string()}\n... (truncated)"
+            return value.to_string()
+    except ImportError:
+        pass
 
+    # Handle numeric types
+    if isinstance(value, float):
+        # Format as currency if it looks like a financial value
+        if abs(value) >= 1000:
+            return f"{value:,.2f}"
+        return f"{value:.4f}"
 
-def handle_search_improvements(state: AgentState, tool_input: dict) -> str:
-    """Search loaded improvements for relevant knowledge."""
-    query = tool_input.get("query", "").lower()
+    if isinstance(value, dict):
+        # Format dict nicely
+        lines = [f"  {k}: {v}" for k, v in value.items()]
+        return "{\n" + "\n".join(lines) + "\n}"
 
-    if not state.improvements:
-        return "No improvements loaded."
-
-    matches = [imp for imp in state.improvements if query in str(imp).lower()]
-
-    if not matches:
-        return f"No improvements found matching '{query}'."
-    return f"Found {len(matches)} improvements:\n{matches}"
+    return str(value)

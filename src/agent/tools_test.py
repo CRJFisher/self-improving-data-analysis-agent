@@ -35,8 +35,19 @@ def test_expected_tools_defined() -> None:
     tools = get_tools()
     tool_names = {tool["name"] for tool in tools}
 
-    expected = {"analyze_data", "get_schema", "validate_result", "search_improvements"}
+    # Single tool design - only execute_code
+    expected = {"execute_code"}
     assert expected == tool_names
+
+
+def test_execute_code_has_code_property() -> None:
+    """execute_code tool should require a code parameter."""
+    tools = get_tools()
+    execute_code = next(t for t in tools if t["name"] == "execute_code")
+
+    schema = execute_code["input_schema"]
+    assert "code" in schema["properties"]
+    assert "code" in schema["required"]
 
 
 def test_tool_names_constant() -> None:

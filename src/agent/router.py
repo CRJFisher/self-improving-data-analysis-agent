@@ -10,10 +10,7 @@ def process_tool_call(
 ) -> ToolResult:
     """Route tool call to appropriate handler."""
     handler_map = {
-        "analyze_data": handlers.handle_analyze_data,
-        "get_schema": handlers.handle_get_schema,
-        "validate_result": handlers.handle_validate_result,
-        "search_improvements": handlers.handle_search_improvements,
+        "execute_code": handlers.handle_execute_code,
     }
 
     handler = handler_map.get(tool_name)

@@ -8,17 +8,17 @@
 
 ## E2E Test Results Summary
 
-| Q# | Difficulty | Status | Memory Needed |
-|----|------------|--------|---------------|
-| Q1 | Easy | Pass | Schema knowledge |
-| Q2 | Easy | Pass | Schema knowledge |
-| Q3 | Medium | Pass | Rule: Net Revenue formula |
-| Q4 | Medium | Pass | Knowledge: OPEX categories |
-| Q5 | Hard | Wrong calc | Rule: Operating Margin formula |
-| Q6 | Hard | Pass | Knowledge: FX line item location |
-| Q7 | Very Hard | Pass | Helper: ratio calculation |
-| Q8 | Trick | Fail | Knowledge: valid products |
-| Q9 | Trick | Not run | Knowledge: valid line items |
+| Q#  | Difficulty | Status     | Memory Needed                    |
+| --- | ---------- | ---------- | -------------------------------- |
+| Q1  | Easy       | Pass       | Schema knowledge                 |
+| Q2  | Easy       | Pass       | Schema knowledge                 |
+| Q3  | Medium     | Pass       | Rule: Net Revenue formula        |
+| Q4  | Medium     | Pass       | Knowledge: OPEX categories       |
+| Q5  | Hard       | Wrong calc | Rule: Operating Margin formula   |
+| Q6  | Hard       | Pass       | Knowledge: FX line item location |
+| Q7  | Very Hard  | Pass       | Helper: ratio calculation        |
+| Q8  | Trick      | Fail       | Knowledge: valid products        |
+| Q9  | Trick      | Not run    | Knowledge: valid line items      |
 
 ---
 
@@ -121,7 +121,7 @@
 1. Know what OPEX (Operating Expenses) includes
 2. Filter Q1 2022 OPEX, sum total
 3. Filter Q1 2023 OPEX, sum total
-4. Calculate: ((2023 - 2022) / 2022) * 100
+4. Calculate: ((2023 - 2022) / 2022) \* 100
 
 **Memory needed:**
 
@@ -161,7 +161,7 @@
    - Calculate COGS (Cost of Goods Sold)
    - Calculate OPEX (Operating Expenses)
    - Operating Income = Net Revenue - COGS - OPEX
-   - Operating Margin = Operating Income / Net Revenue * 100
+   - Operating Margin = Operating Income / Net Revenue \* 100
 2. Compare margins, return highest
 
 **What went wrong:** Agent likely calculated gross margin or didn't properly subtract both COGS AND OPEX.
@@ -319,32 +319,32 @@
 
 ### Helpers (Reusable Functions)
 
-| Name | Used By | Purpose |
-|------|---------|---------|
-| `calculate_yoy_growth` | Q4 | YoY percentage calculation |
-| `calculate_operating_margin` | Q5 | Correct margin formula |
-| `calculate_cogs_percentage` | Q7 | COGS ratio calculation |
+| Name                         | Used By | Purpose                    |
+| ---------------------------- | ------- | -------------------------- |
+| `calculate_yoy_growth`       | Q4      | YoY percentage calculation |
+| `calculate_operating_margin` | Q5      | Correct margin formula     |
+| `calculate_cogs_percentage`  | Q7      | COGS ratio calculation     |
 
 ### Rules (Business Logic)
 
-| ID | Used By | Purpose |
-|----|---------|---------|
-| `net_revenue_definition` | Q3 | Formula for Net Revenue |
-| `operating_margin_formula` | Q5 | Formula for Operating Margin |
-| `validate_entities_before_query` | Q8, Q9 | Entity validation pattern |
+| ID                               | Used By | Purpose                      |
+| -------------------------------- | ------- | ---------------------------- |
+| `net_revenue_definition`         | Q3      | Formula for Net Revenue      |
+| `operating_margin_formula`       | Q5      | Formula for Operating Margin |
+| `validate_entities_before_query` | Q8, Q9  | Entity validation pattern    |
 
 ### Knowledge (Dataset Facts)
 
-| ID | Used By | Purpose |
-|----|---------|---------|
-| `column_names` | All | Schema reference |
+| ID                          | Used By      | Purpose                   |
+| --------------------------- | ------------ | ------------------------- |
+| `column_names`              | All          | Schema reference          |
 | `fiscal_quarter_needs_year` | Q1, Q2, etc. | Avoid ambiguous filtering |
-| `global_aggregation` | Q2 | Interpret "globally" |
-| `opex_categories` | Q4 | OPEX definition |
-| `fx_line_item` | Q6 | FX data location |
-| `valid_products` | Q8 | Prevent Product E query |
-| `headcount_vs_expenses` | Q9 | Clarify data availability |
-| `valid_fsline_l2_values` | Q9 | Validate line items |
+| `global_aggregation`        | Q2           | Interpret "globally"      |
+| `opex_categories`           | Q4           | OPEX definition           |
+| `fx_line_item`              | Q6           | FX data location          |
+| `valid_products`            | Q8           | Prevent Product E query   |
+| `headcount_vs_expenses`     | Q9           | Clarify data availability |
+| `valid_fsline_l2_values`    | Q9           | Validate line items       |
 
 ---
 

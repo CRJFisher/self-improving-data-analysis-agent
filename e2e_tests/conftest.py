@@ -1,8 +1,38 @@
-"""Pytest configuration for tests directory."""
+"""Pytest configuration for e2e tests directory."""
 
 import sys
 from pathlib import Path
 
+from docker.errors import DockerException
+import pytest
+
 # Add project root to Python path for imports
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
+
+from src.execution.docker_runner import create_docker_client
+
+
+def is_docker_available() -> bool:
+    """Check if Docker daemon is accessible."""
+    try:
+        client = create_docker_client()
+        client.ping()
+        return True
+    except (DockerException, Exception):
+        return False
+
+
+# Check Docker availability at collection time
+def pytest_collection_modifyitems(config, items):
+    """Skip all tests marked with 'docker' if Docker is not available."""
+    if is_docker_available():
+        return
+
+    skip_docker = pytest.mark.skip(
+        reason="Docker daemon not available. Ensure Docker Desktop is running "
+        "and DOCKER_HOST is set correctly."
+    )
+    for item in items:
+        if "docker" in item.keywords:
+            item.add_marker(skip_docker)

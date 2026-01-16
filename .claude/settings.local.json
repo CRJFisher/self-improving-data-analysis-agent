@@ -6,7 +6,13 @@
       "Bash(uv pip install:*)",
       "Bash(uv sync:*)",
       "Bash(uv run pytest:*)",
-      "Bash(uvx pyright:*)"
+      "Bash(uvx pyright:*)",
+      "Bash(uv run python:*)",
+      "Bash(python3:*)",
+      "Bash(uv run python3:*)",
+      "Bash(uv run pyright:*)",
+      "Bash(uv run:*)",
+      "Bash(echo:*)"
     ]
   },
   "hooks": {

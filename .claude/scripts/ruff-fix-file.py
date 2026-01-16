@@ -14,19 +14,22 @@ import sys
 
 def main() -> int:
     """Main entry point."""
-    # Get file path from environment variable set by Claude Code hooks
-    file_path = os.environ.get("CLAUDE_FILE_PATHS", "")
+    # Get file paths from environment variable set by Claude Code hooks
+    file_paths_str = os.environ.get("CLAUDE_FILE_PATHS", "")
 
-    if not file_path:
+    if not file_paths_str:
         return 0
 
-    # Only process Python files
-    if not file_path.endswith(".py"):
+    # Handle multiple file paths (newline-separated)
+    file_paths = [p.strip() for p in file_paths_str.split("\n") if p.strip()]
+    python_files = [p for p in file_paths if p.endswith(".py")]
+
+    if not python_files:
         return 0
 
-    # Run ruff fix on the file
+    # Run ruff fix on all Python files
     subprocess.run(
-        ["uvx", "ruff", "check", "--fix", file_path],
+        ["uvx", "ruff", "check", "--fix", *python_files],
         capture_output=True,  # Suppress output for auto-fix
     )
 

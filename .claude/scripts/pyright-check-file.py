@@ -14,24 +14,27 @@ import sys
 
 def main() -> int:
     """Main entry point."""
-    # Get file path from environment variable set by Claude Code hooks
-    file_path = os.environ.get("CLAUDE_FILE_PATHS", "")
+    # Get file paths from environment variable set by Claude Code hooks
+    file_paths_str = os.environ.get("CLAUDE_FILE_PATHS", "")
 
-    if not file_path:
+    if not file_paths_str:
         return 0
 
-    # Only process Python files
-    if not file_path.endswith(".py"):
+    # Handle multiple file paths (newline-separated)
+    file_paths = [p.strip() for p in file_paths_str.split("\n") if p.strip()]
+    python_files = [p for p in file_paths if p.endswith(".py")]
+
+    if not python_files:
         return 0
 
-    # Run pyright on the file
+    # Run pyright on all Python files
     result = subprocess.run(
-        ["uvx", "pyright", file_path],
+        ["uvx", "pyright", *python_files],
         capture_output=False,
     )
 
     if result.returncode != 0:
-        print(f"\nBLOCK: pyright found type errors in {file_path}. Please fix them.")
+        print("\nBLOCK: pyright found type errors. Please fix them.")
         return 1
 
     return 0

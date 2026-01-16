@@ -46,12 +46,12 @@ def main() -> int:
         # No Python files, nothing to check
         return 0
 
-    if not run_ruff():
-        print("\nBLOCK: ruff found issues. Please fix them before stopping.")
-        return 1
+    # Run all checks, track failures (don't exit early so all issues are shown)
+    ruff_ok = run_ruff()
+    pyright_ok = run_pyright()
 
-    if not run_pyright():
-        print("\nBLOCK: pyright found type errors. Please fix them before stopping.")
+    if not ruff_ok or not pyright_ok:
+        print("\nBLOCK: Quality checks failed. Please fix the issues above before stopping.")
         return 1
 
     print("\nAll Python quality checks passed!")

@@ -27,7 +27,7 @@ from src.agent.trajectory import (
     had_recovery,
 )
 from src.config import Config
-from src.memory.store import load_improvements
+from src.memory.store import load_improvements, load_knowledge
 
 
 pytestmark = [
@@ -86,6 +86,12 @@ def evaluate_learning_loop_result(
         if helper.name in learning_result.helpers_created:
             helper_code += f"\n--- {helper.name} ---\n{helper.code}\n"
 
+    # Load any saved knowledge entries
+    knowledge_entries = load_knowledge(improvements_path)
+    knowledge_text = ""
+    for entry in knowledge_entries:
+        knowledge_text += f"\n- {entry.key}: {entry.value}"
+
     question = get_question(trajectory)
     tool_calls = get_tool_calls(trajectory)
 
@@ -109,6 +115,9 @@ ACTUAL LEARNING OUTPUT:
 Helpers Created: {list(learning_result.helpers_created)}
 Helper Code:
 {helper_code if helper_code else "No helpers were created."}
+
+Knowledge Saved:
+{knowledge_text if knowledge_text else "No knowledge entries were saved."}
 
 EVALUATION:
 Judge the actual output against the EXPECTED LEARNING OUTCOME above.
@@ -284,17 +293,12 @@ class TestLearningLoop:
         print(f"Helpers created: {list(result.helpers_created)}")
         print(f"Reasoning: {evaluation.reasoning}")
 
-        # For trajectories with "MUST" in description, require success verdict
-        if trajectory_name in NAMES_REQUIRING_HELPERS:
-            assert evaluation.verdict == "success", (
-                f"Trajectory {trajectory_name} (MUST create helpers) got verdict "
-                f"'{evaluation.verdict}': {evaluation.reasoning}"
-            )
-        else:
-            # For OPTIONAL helper trajectories, just ensure no failure
-            assert evaluation.verdict != "failed", (
-                f"Learning loop failed for {trajectory_name}: {evaluation.reasoning}"
-            )
+        # All trajectories should achieve 'success' verdict
+        # 'needs_improvement' means the helper quality wasn't good enough
+        assert evaluation.verdict == "success", (
+            f"Trajectory {trajectory_name} got verdict '{evaluation.verdict}': "
+            f"{evaluation.reasoning}"
+        )
 
     @pytest.mark.parametrize(
         "trajectory_name,failure_description",

@@ -54,33 +54,40 @@ Your job is to compare the two trajectories and decide if learning was successfu
 Compare the two trajectories on:
 1. **Correctness**: Did the retry produce a better/more correct answer?
 2. **Efficiency**: Did retry use fewer tool calls or avoid errors?
-3. **Helper Usage**: Was the new helper actually used in the retry code?
-4. **Error Resolution**: Did the helper fix errors that occurred in the original?
+3. **Learning Application**: Did the retry apply the knowledge from the new helper?
+   - IMPORTANT: Success does NOT require calling the helper function explicitly
+   - If retry implements the same correct logic INLINE, that demonstrates learning
+   - Look for: correct formulas, correct column names, correct validation patterns
+   - Example: Helper defines "Operating Margin = (Revenue - COGS - OPEX) / Revenue"
+     → Retry uses this exact formula inline = SUCCESS (learned the correct approach)
+4. **Error Resolution**: Did the helper knowledge fix errors from the original?
 
 ## Decision Logic
 
 ### PERSIST_AND_STOP (learning successful)
 
-Choose this when:
+Choose this when ANY of these are true:
 - The retry answer is better/more correct than the original
 - The retry had fewer errors than the original
 - The retry used fewer tool calls (more efficient)
-- The helper was used and contributed to the improvement
+- The retry shows the same logic pattern as documented in the helper (even if inline)
+- The retry applied correct methodology that addresses the original issue
 
 ### RERUN_TOOL_EDITOR (needs iteration)
 
-Choose this when:
-- The helper wasn't used (bad naming/description) → provide feedback like "rename helper to better match the use case"
-- The helper was used but caused new errors (buggy code) → provide feedback like "fix error in helper: {error}"
-- The answer is unchanged or worse (wrong approach) → provide feedback like "helper doesn't address the core issue: {issue}"
+Choose this ONLY when:
+- The helper has bugs that caused NEW errors in the retry
+- The answer got WORSE (not just different - actually worse)
+- The helper approach is fundamentally wrong and needs to be rewritten
 
 When returning RERUN_TOOL_EDITOR, you MUST provide specific, actionable feedback in suggestion_for_improvement.
 
 ## Important
 
-- Be conservative with RERUN_TOOL_EDITOR - only iterate if there's a clear issue to fix
-- If the helper was used and the result improved, PERSIST_AND_STOP
-- Focus on whether the new helpers actually helped, not just whether they were created
+- Be VERY conservative with RERUN_TOOL_EDITOR - only iterate if there's a clear regression
+- If the retry is equal to OR better than the original, choose PERSIST_AND_STOP
+- The fact that a helper wasn't explicitly called is NOT a reason to iterate
+- Focus on OUTCOMES (did the answer improve?) not MECHANICS (was the helper called?)
 
 Now evaluate the following:
 """

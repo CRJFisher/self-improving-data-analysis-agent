@@ -36,11 +36,13 @@ from src.agent.trajectory import (
     get_tool_calls,
 )
 from src.memory.store import (
+    KnowledgeEntry,
     PendingHelper,
     PendingImprovements,
     load_improvements,
     merge_improvements_with_pending,
     persist_pending_improvements,
+    save_knowledge,
 )
 
 console = Console()
@@ -96,6 +98,7 @@ def run_learning_loop(
     """
     all_helpers_created: list[str] = []
     all_helpers_updated: list[str] = []
+    cumulative_pending_helpers: list[PendingHelper] = []  # Track helpers across iterations
     original_trajectory = trajectory
     current_trajectory = trajectory
     final_decision: EvaluatorDecision | None = None
@@ -120,24 +123,53 @@ def run_learning_loop(
         pending = trajectory_with_improvements.pending_improvements
         phase_footer("tool_editor")
 
-        # Track all changes
+        # Track all changes for reporting
         all_helpers_created.extend(pending.helpers_created)
         all_helpers_updated.extend(pending.helpers_updated)
 
-        # 2. If no changes, stop early (nothing to test)
+        # Accumulate helpers across iterations (dedupe by name, later wins)
+        if pending.had_changes:
+            for ph in pending.pending_helpers:
+                # Remove any existing helper with same name (update semantics)
+                cumulative_pending_helpers = [
+                    p for p in cumulative_pending_helpers if p.helper.name != ph.helper.name
+                ]
+                cumulative_pending_helpers.append(ph)
+
+        # 2. If no changes THIS iteration, check if we have cumulative helpers
         if not pending.had_changes:
-            final_decision = EvaluatorDecision(
-                decision="PERSIST_AND_STOP",
-                reason="No helpers were created or updated - nothing to test",
-            )
-            decision_display(
-                final_decision.decision,
-                final_decision.reason,
-            )
+            # If we have accumulated helpers from previous iterations, persist them
+            if cumulative_pending_helpers:
+                cumulative_pending = PendingImprovements(
+                    pending_helpers=tuple(cumulative_pending_helpers)
+                )
+                persist_pending_improvements(cumulative_pending, state.improvements_path)
+                final_decision = EvaluatorDecision(
+                    decision="PERSIST_AND_STOP",
+                    reason="No new helpers this iteration - persisting previous helpers",
+                )
+                decision_display(
+                    final_decision.decision,
+                    final_decision.reason,
+                    helpers_persisted=len(cumulative_pending_helpers),
+                )
+            else:
+                final_decision = EvaluatorDecision(
+                    decision="PERSIST_AND_STOP",
+                    reason="No helpers were created or updated - nothing to test",
+                )
+                decision_display(
+                    final_decision.decision,
+                    final_decision.reason,
+                )
             break
 
-        # 3. Inject pending improvements into state (in-memory only)
-        merged_improvements = merge_improvements_with_pending(state.improvements, pending)
+        # 3. Inject ALL accumulated improvements into state (in-memory only)
+        # Use cumulative helpers so retry has access to all helpers from all iterations
+        cumulative_pending = PendingImprovements(
+            pending_helpers=tuple(cumulative_pending_helpers)
+        )
+        merged_improvements = merge_improvements_with_pending(state.improvements, cumulative_pending)
         state_with_pending = AgentState(
             df=state.df,
             improvements=merged_improvements,
@@ -161,19 +193,19 @@ def run_learning_loop(
             model=state.model,
             original_trajectory=original_trajectory,
             retry_trajectory=retry_trajectory,
-            pending_improvements=pending,
+            pending_improvements=cumulative_pending,  # Show all accumulated helpers
             iteration=iteration,
             max_iterations=max_iterations,
         )
         final_decision = decision
 
-        # 6. If learning was successful, persist helpers and stop
+        # 6. If learning was successful, persist ALL accumulated helpers and stop
         if decision.decision == "PERSIST_AND_STOP":
-            persist_pending_improvements(pending, state.improvements_path)
+            persist_pending_improvements(cumulative_pending, state.improvements_path)
             decision_display(
                 decision.decision,
                 decision.reason,
-                helpers_persisted=len(pending.pending_helpers),
+                helpers_persisted=len(cumulative_pending_helpers),
             )
             phase_footer("evaluator")
             current_trajectory = retry_trajectory
@@ -321,6 +353,31 @@ def run_tool_editor(
                                 is_update=pending_helper.is_update,
                             )
 
+                            tool_results.append({
+                                "type": "tool_result",
+                                "tool_use_id": block.id,
+                                "content": result_msg,
+                                "is_error": False,
+                            })
+                        except KeyError as e:
+                            tool_results.append({
+                                "type": "tool_result",
+                                "tool_use_id": block.id,
+                                "content": f"Error: Missing required field: {e}",
+                                "is_error": True,
+                            })
+                    elif block.name == "save_knowledge":
+                        # Save knowledge directly (doesn't need verification)
+                        block_input = block.input if isinstance(block.input, dict) else {}
+
+                        try:
+                            entry = KnowledgeEntry(
+                                key=str(block_input["key"]),
+                                value=str(block_input["value"]),
+                                context=str(block_input["context"]),
+                            )
+                            save_knowledge(entry, state.improvements_path)
+                            result_msg = f"Knowledge saved: '{entry.key}' = {entry.value}"
                             tool_results.append({
                                 "type": "tool_result",
                                 "tool_use_id": block.id,

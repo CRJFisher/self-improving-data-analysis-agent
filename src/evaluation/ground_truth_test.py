@@ -335,6 +335,105 @@ class TestF14PercentageOfTotal:
         assert result == 0.0
 
 
+class TestExpectedValues:
+    """Verify formula functions produce the exact expected values used in e2e tests.
+
+    These tests establish ground truth for the questions in e2e_tests/agent_loop_test.py.
+    If these tests fail, either the expected values in e2e tests are wrong, or
+    the formula functions have bugs.
+    """
+
+    def test_q1_gross_revenue_product_a_us_q1_2020(self, df: pd.DataFrame) -> None:
+        """Q1: Expected 1,344,323.16"""
+        result = f1_gross_revenue_product_country_quarter(
+            df, "Product A", "United States", "Q1", 2020
+        )
+        assert abs(result - 1_344_323.16) < 1.0
+
+    def test_q2_marketing_expenses_q2_2023(self, df: pd.DataFrame) -> None:
+        """Q2: Expected 1,694,527.61"""
+        result = f2_total_line_item(df, "Marketing Expenses", quarter="Q2", year=2023)
+        assert abs(result - 1_694_527.61) < 1.0
+
+    def test_q3_net_revenue_q4_2023(self, df: pd.DataFrame) -> None:
+        """Q3: Expected 23,056,772.27"""
+        result = f3_net_revenue(df, quarter="Q4", year=2023)
+        assert abs(result - 23_056_772.27) < 1.0
+
+    def test_q4_yoy_opex_growth(self, df: pd.DataFrame) -> None:
+        """Q4: Expected 2.84%"""
+        result = f4_yoy_growth(df, "OPEX", "Q1", 2022, 2023)
+        assert abs(result - 2.84) < 0.01
+
+    def test_q5_highest_operating_margin_q3_2023(self, df: pd.DataFrame) -> None:
+        """Q5: Product C at -22.19% (all margins negative)."""
+        margins = {
+            p: f7_operating_margin(df, "Q3", 2023, product=p)
+            for p in ["Product A", "Product B", "Product C", "Product D"]
+        }
+        # All margins should be negative
+        assert all(m < 0 for m in margins.values())
+        # Product C should be highest (least negative)
+        assert max(margins, key=lambda p: margins[p]) == "Product C"
+        assert abs(margins["Product C"] - (-22.19)) < 0.1
+
+    def test_q6_fx_impact_product_c_2024(self, df: pd.DataFrame) -> None:
+        """Q6: Expected 35,095.60"""
+        result = f2_total_line_item(
+            df, "Foreign Exchange Gain/Loss", year=2024, product="Product C"
+        )
+        assert abs(result - 35_095.60) < 1.0
+
+    def test_q7_cogs_percentage_product_b(self, df: pd.DataFrame) -> None:
+        """Q7: COGS as % of Gross Revenue - 44.04% (2020) -> 43.66% (2024)."""
+        for year, expected in [(2020, 44.04), (2024, 43.66)]:
+            gross_rev = f2_total_line_item(
+                df, "Gross Revenue", year=year, product="Product B"
+            )
+            cogs = f5_cogs_total(df, year=year, product="Product B")
+            pct = (cogs / gross_rev) * 100
+            assert abs(pct - expected) < 0.1, f"Year {year}: expected {expected}, got {pct:.2f}"
+
+
+class TestOperatingMarginVerification:
+    """Deep verification of operating margin calculations - the most critical formula.
+
+    The Q5 operating margin question is the most error-prone because:
+    1. All margins in Q3 2023 are NEGATIVE
+    2. "Highest" means least negative (e.g., -22% > -28%)
+    3. Common errors: using absolute values, confusing "highest" with "largest magnitude"
+    """
+
+    def test_all_q3_2023_margins_negative(self, df: pd.DataFrame) -> None:
+        """Critical: All products have NEGATIVE margins in Q3 2023."""
+        for product in ["Product A", "Product B", "Product C", "Product D"]:
+            margin = f7_operating_margin(df, "Q3", 2023, product=product)
+            assert margin < 0, f"{product} should have negative margin, got {margin:.2f}%"
+
+    def test_margin_ordering(self, df: pd.DataFrame) -> None:
+        """Verify ordering: C > B > A > D (least negative to most negative)."""
+        margins = {
+            p: f7_operating_margin(df, "Q3", 2023, product=p)
+            for p in ["Product A", "Product B", "Product C", "Product D"]
+        }
+        assert margins["Product C"] > margins["Product B"]
+        assert margins["Product B"] > margins["Product A"]
+        assert margins["Product A"] > margins["Product D"]
+
+    def test_formula_components(self, df: pd.DataFrame) -> None:
+        """Verify the formula: (NetRev - COGS - OPEX) / NetRev * 100."""
+        q, y, p = "Q3", 2023, "Product C"
+        net_rev = f3_net_revenue(df, quarter=q, year=y, product=p)
+        cogs = f5_cogs_total(df, year=y, quarter=q, product=p)
+        opex = f6_opex_total(df, year=y, quarter=q, product=p)
+
+        manual = ((net_rev - cogs - opex) / net_rev) * 100
+        formula = f7_operating_margin(df, q, y, product=p)
+
+        assert abs(manual - formula) < 0.01
+        assert abs(formula - (-22.19)) < 0.1
+
+
 class TestFormulaConsistency:
     """Tests for consistency between related formulas."""
 

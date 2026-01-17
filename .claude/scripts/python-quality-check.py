@@ -23,8 +23,13 @@ def run_ruff() -> bool:
     print("=== Running ruff check ===")
     result = subprocess.run(
         ["uvx", "ruff", "check", "."],
-        capture_output=False,
+        capture_output=True,
+        text=True,
     )
+    if result.stdout:
+        print(result.stdout)
+    if result.stderr:
+        print(result.stderr, file=sys.stderr)
     return result.returncode == 0
 
 
@@ -33,8 +38,13 @@ def run_pyright() -> bool:
     print("\n=== Running pyright ===")
     result = subprocess.run(
         ["uvx", "pyright", "."],
-        capture_output=False,
+        capture_output=True,
+        text=True,
     )
+    if result.stdout:
+        print(result.stdout)
+    if result.stderr:
+        print(result.stderr, file=sys.stderr)
     return result.returncode == 0
 
 

@@ -238,3 +238,15 @@ def test_run_evaluator_includes_pending_helpers_in_context() -> None:
     context = call_kwargs["messages"][0]["content"]
     assert "my_helper" in context
     assert "Pending Helpers" in context
+
+
+def test_evaluator_prompt_recognizes_inline_logic_as_success() -> None:
+    """The evaluator prompt should recognize inline logic as success."""
+    from src.agent.evaluator.agent import EVALUATOR_SYSTEM_PROMPT
+
+    # Check that the prompt explicitly states helper calls are not required
+    assert "does NOT require calling the helper" in EVALUATOR_SYSTEM_PROMPT
+    # Check that inline implementation is mentioned
+    assert "inline" in EVALUATOR_SYSTEM_PROMPT.lower()
+    # Check focus on outcomes not mechanics
+    assert "OUTCOMES" in EVALUATOR_SYSTEM_PROMPT or "outcomes" in EVALUATOR_SYSTEM_PROMPT.lower()

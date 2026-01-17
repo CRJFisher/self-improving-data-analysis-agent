@@ -5,7 +5,7 @@ import tempfile
 import pandas as pd
 import pytest
 
-from src.agent.loop import run_agent, create_agent
+from src.agent.loop import run_agent_with_trajectory, create_agent
 from src.agent.state import AgentState
 from src.memory.store import Improvements, load_improvements
 
@@ -59,7 +59,7 @@ def test_run_agent_simple_response() -> None:
     )
     state = create_test_state(mock_client)
 
-    response = run_agent(state, "What is the meaning of life?")
+    response, _ = run_agent_with_trajectory(state, "What is the meaning of life?")
 
     assert response.answer == "The answer is 42."
     assert response.error is None
@@ -77,7 +77,7 @@ def test_run_agent_with_tool_call() -> None:
     ]
     state = create_test_state(mock_client)
 
-    response = run_agent(state, "Tell me about the data.")
+    response, _ = run_agent_with_trajectory(state, "Tell me about the data.")
 
     assert response.answer == "Based on the schema, the answer is X."
     assert len(response.tool_calls) == 1
@@ -94,7 +94,7 @@ def test_run_agent_max_turns_exceeded() -> None:
     )
     state = create_test_state(mock_client)
 
-    response = run_agent(state, "Question?", max_turns=3)
+    response, _ = run_agent_with_trajectory(state, "Question?", max_turns=3)
 
     assert response.error == "Max turns exceeded without final response"
     assert response.answer == ""
@@ -111,7 +111,7 @@ def test_run_agent_multiple_tool_calls() -> None:
     ]
     state = create_test_state(mock_client)
 
-    response = run_agent(state, "Complex question")
+    response, _ = run_agent_with_trajectory(state, "Complex question")
 
     assert response.answer == "Final answer."
     assert len(response.tool_calls) == 2

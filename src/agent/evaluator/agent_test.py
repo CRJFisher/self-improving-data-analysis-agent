@@ -63,7 +63,7 @@ def make_pending_improvements(
 def make_mock_client(
     decision: Literal["PERSIST_AND_STOP", "RERUN_TOOL_EDITOR"],
     reason: str,
-    tool_editor_feedback: str | None = None,
+    suggestion_for_improvement: str | None = None,
 ) -> MagicMock:
     """Create a mock Anthropic client that returns the given decision."""
     client = MagicMock()
@@ -71,7 +71,7 @@ def make_mock_client(
     mock_response.parsed_output = EvaluatorResponse(
         decision=decision,
         reason=reason,
-        tool_editor_feedback=tool_editor_feedback,
+        suggestion_for_improvement=suggestion_for_improvement,
     )
     client.beta.messages.parse.return_value = mock_response
     return client
@@ -140,7 +140,7 @@ def test_run_evaluator_calls_llm_when_helpers_updated() -> None:
 
     assert result.decision == "RERUN_TOOL_EDITOR"
     assert result.reason == "Helper not used"
-    assert result.tool_editor_feedback == "Rename helper to match use case"
+    assert result.suggestion_for_improvement == "Rename helper to match use case"
     client.beta.messages.parse.assert_called_once()
 
 

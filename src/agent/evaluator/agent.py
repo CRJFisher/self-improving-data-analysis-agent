@@ -29,7 +29,7 @@ class EvaluatorDecision:
 
     decision: Literal["RERUN_TOOL_EDITOR", "PERSIST_AND_STOP"]
     reason: str
-    tool_editor_feedback: str | None = None  # Feedback for next tool-editor iteration
+    suggestion_for_improvement: str | None = None  # Actionable suggestion for next tool-editor iteration
 
 
 class EvaluatorResponse(BaseModel):
@@ -37,7 +37,7 @@ class EvaluatorResponse(BaseModel):
 
     decision: Literal["RERUN_TOOL_EDITOR", "PERSIST_AND_STOP"]
     reason: str
-    tool_editor_feedback: str | None = None
+    suggestion_for_improvement: str | None = None
 
 
 EVALUATOR_SYSTEM_PROMPT = """You are an Evaluator agent that decides whether newly created helpers improved the agent's performance.
@@ -74,7 +74,7 @@ Choose this when:
 - The helper was used but caused new errors (buggy code) → provide feedback like "fix error in helper: {error}"
 - The answer is unchanged or worse (wrong approach) → provide feedback like "helper doesn't address the core issue: {issue}"
 
-When returning RERUN_TOOL_EDITOR, you MUST provide specific, actionable feedback in tool_editor_feedback.
+When returning RERUN_TOOL_EDITOR, you MUST provide specific, actionable feedback in suggestion_for_improvement.
 
 ## Important
 
@@ -199,5 +199,5 @@ def run_evaluator(
     return EvaluatorDecision(
         decision=parsed.decision,
         reason=parsed.reason,
-        tool_editor_feedback=parsed.tool_editor_feedback,
+        suggestion_for_improvement=parsed.suggestion_for_improvement,
     )

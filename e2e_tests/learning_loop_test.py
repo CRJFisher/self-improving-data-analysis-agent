@@ -21,7 +21,6 @@ from src.agent.state import AgentState
 from src.agent.trajectory import (
     ToolCall,
     Trajectory,
-    get_final_answer,
     get_question,
     get_tool_calls,
     had_error,
@@ -39,6 +38,13 @@ pytestmark = [
         reason="ANTHROPIC_API_KEY not set",
     ),
 ]
+
+# Trajectories where descriptions say "MUST be created" - require helpers
+NAMES_REQUIRING_HELPERS = {
+    "error_then_recovery",  # "A helper MUST be created for column discovery"
+    "empty_result",  # "A helper MUST be created for pre-validating filter values"
+    "invalid_product",  # "A helper MUST be created to validate categorical values"
+}
 
 
 EvaluationVerdict = Literal["failed", "needs_improvement", "success"]
@@ -59,6 +65,7 @@ def evaluate_learning_loop_result(
     trajectory: Trajectory,
     learning_result: LearningLoopResult,
     improvements_path: Path,
+    expected_description: str,
 ) -> LearningLoopEvaluation:
     """Use Claude to evaluate whether the learning loop produced good helpers.
 
@@ -67,6 +74,7 @@ def evaluate_learning_loop_result(
         trajectory: The original trajectory that was analyzed
         learning_result: The result from the learning loop
         improvements_path: Path to load created helpers
+        expected_description: Description of expected learning outcome for this trajectory
 
     Returns:
         LearningLoopEvaluation with verdict and reasoning
@@ -79,47 +87,42 @@ def evaluate_learning_loop_result(
             helper_code += f"\n--- {helper.name} ---\n{helper.code}\n"
 
     question = get_question(trajectory)
-    final_answer = get_final_answer(trajectory)
     tool_calls = get_tool_calls(trajectory)
 
-    prompt = f"""Evaluate this learning loop execution. The learning loop analyzes agent trajectories
-and creates/updates helper functions to improve future performance.
+    prompt = f"""Evaluate this learning loop execution.
 
 ORIGINAL TRAJECTORY:
 Question: {question}
 Had Error: {had_error(trajectory)}
-Had Recovery: {had_recovery(trajectory)}
-Final Answer: {final_answer[:500] if final_answer else "None"}
+Had Recovery Pattern: {had_recovery(trajectory)}
 
-Tool Calls:
+ERROR CONTEXT:
+{_format_error_context(trajectory)}
+
+TOOL CALLS:
 {_format_tool_calls_for_evaluation(tool_calls)}
 
-LEARNING LOOP OUTPUT:
-Helpers Created: {list(learning_result.helpers_created)}
-Helpers Updated: {list(learning_result.helpers_updated)}
-Evaluator Decision: {learning_result.final_decision.decision if learning_result.final_decision else "None"}
-Evaluator Reason: {learning_result.final_decision.reason if learning_result.final_decision else "None"}
+EXPECTED LEARNING OUTCOME:
+{expected_description.strip()}
 
-HELPER CODE CREATED:
+ACTUAL LEARNING OUTPUT:
+Helpers Created: {list(learning_result.helpers_created)}
+Helper Code:
 {helper_code if helper_code else "No helpers were created."}
 
-EVALUATION CRITERIA:
-- "success": Helper correctly addresses the error/pattern, code is valid Python, would prevent similar issues
-- "needs_improvement": Helper attempts to address issue but has problems (wrong logic, missing validation, etc.)
-- "failed": No helper created when one clearly should be, or helper is completely wrong/broken
+EVALUATION:
+Judge the actual output against the EXPECTED LEARNING OUTCOME above.
 
-Consider:
-1. If there was an error followed by recovery, a helper SHOULD be created to prevent similar errors
-2. If there was no error, a helper is OPTIONAL (creating one for reusable patterns is good but not required)
-3. Helper code should have proper parameter validation and error handling
-4. Helper should be generalizable, not overly specific to this one query
+- "success": Meets the expected outcome criteria
+- "needs_improvement": Partially meets criteria but has issues
+- "failed": Required helper not created (when description says "MUST"), OR helper doesn't address the pattern
 
 Respond with a JSON object:
 {{
     "verdict": "success" | "needs_improvement" | "failed",
     "helper_created": true | false,
-    "helper_quality": "brief assessment of helper code quality",
-    "helper_relevance": "does helper address the actual problem?",
+    "helper_quality": "assessment of helper code quality if created",
+    "helper_relevance": "does it address the expected pattern?",
     "reasoning": "why this verdict?"
 }}"""
 
@@ -155,6 +158,36 @@ def _format_tool_calls_for_evaluation(tool_calls: tuple[ToolCall, ...]) -> str:
     return "\n".join(lines)
 
 
+def _format_error_context(trajectory: Trajectory) -> str:
+    """Format detailed error context for evaluation prompt.
+
+    Shows both:
+    - Trajectory-level DetectedError (from error detection)
+    - Tool call errors (is_error=True on individual calls)
+    """
+    lines = []
+
+    # Trajectory-level error (DetectedError from error detection)
+    if trajectory.error:
+        lines.append(f"Detected Error Type: {trajectory.error.error_type}")
+        lines.append(f"Error Message: {trajectory.error.message}")
+        if trajectory.error.code_executed:
+            lines.append(f"Code That Failed:\n{trajectory.error.code_executed[:500]}")
+        if trajectory.error.result_content:
+            lines.append(f"Error Output:\n{trajectory.error.result_content[:300]}")
+    else:
+        lines.append("Detected Error: None")
+
+    # Tool call errors (is_error=True on individual calls)
+    tool_calls = get_tool_calls(trajectory)
+    error_calls = [tc for tc in tool_calls if tc.is_error]
+    lines.append(f"\nTool Calls With Errors: {len(error_calls)} of {len(tool_calls)}")
+    for tc in error_calls:
+        lines.append(f"  - {tc.name}: {tc.result[:200] if tc.result else 'No result'}")
+
+    return "\n".join(lines)
+
+
 class TestLearningLoop:
     """Tests for the learning loop in isolation using captured trajectories."""
 
@@ -168,116 +201,6 @@ class TestLearningLoop:
         )
         return create_agent(config)
 
-    def test_learning_loop_error_recovery_creates_helper(
-        self,
-        client: anthropic.Anthropic,
-        agent_state: AgentState,
-        temp_improvements_dir: Path,
-    ) -> None:
-        """Test that learning loop creates helper when trajectory has error+recovery."""
-        from e2e_tests.fixtures.trajectories import TRAJECTORY_ERROR_THEN_RECOVERY
-
-        # Run learning loop
-        result = run_learning_loop(agent_state, TRAJECTORY_ERROR_THEN_RECOVERY)
-
-        # Evaluate with LLM
-        evaluation = evaluate_learning_loop_result(
-            client,
-            TRAJECTORY_ERROR_THEN_RECOVERY,
-            result,
-            temp_improvements_dir,
-        )
-
-        print(f"\nEvaluation: {evaluation.verdict}")
-        print(f"Helper created: {evaluation.helper_created}")
-        print(f"Quality: {evaluation.helper_quality}")
-        print(f"Relevance: {evaluation.helper_relevance}")
-        print(f"Reasoning: {evaluation.reasoning}")
-
-        # Assert verdict is acceptable
-        assert evaluation.verdict in ("success", "needs_improvement"), (
-            f"Learning loop {evaluation.verdict}: {evaluation.reasoning}"
-        )
-
-    def test_learning_loop_empty_result_creates_validation_helper(
-        self,
-        client: anthropic.Anthropic,
-        agent_state: AgentState,
-        temp_improvements_dir: Path,
-    ) -> None:
-        """Test that learning loop creates validation helper for empty result."""
-        from e2e_tests.fixtures.trajectories import TRAJECTORY_EMPTY_RESULT
-
-        result = run_learning_loop(agent_state, TRAJECTORY_EMPTY_RESULT)
-
-        evaluation = evaluate_learning_loop_result(
-            client,
-            TRAJECTORY_EMPTY_RESULT,
-            result,
-            temp_improvements_dir,
-        )
-
-        print(f"\nEvaluation: {evaluation.verdict}")
-        print(f"Helper created: {evaluation.helper_created}")
-        print(f"Reasoning: {evaluation.reasoning}")
-
-        assert evaluation.verdict in ("success", "needs_improvement"), (
-            f"Learning loop {evaluation.verdict}: {evaluation.reasoning}"
-        )
-
-    def test_learning_loop_invalid_product_creates_helper(
-        self,
-        client: anthropic.Anthropic,
-        agent_state: AgentState,
-        temp_improvements_dir: Path,
-    ) -> None:
-        """Test that learning loop creates helper for invalid product detection."""
-        from e2e_tests.fixtures.trajectories import TRAJECTORY_INVALID_PRODUCT
-
-        result = run_learning_loop(agent_state, TRAJECTORY_INVALID_PRODUCT)
-
-        evaluation = evaluate_learning_loop_result(
-            client,
-            TRAJECTORY_INVALID_PRODUCT,
-            result,
-            temp_improvements_dir,
-        )
-
-        print(f"\nEvaluation: {evaluation.verdict}")
-        print(f"Helper created: {evaluation.helper_created}")
-        print(f"Reasoning: {evaluation.reasoning}")
-
-        assert evaluation.verdict in ("success", "needs_improvement"), (
-            f"Learning loop {evaluation.verdict}: {evaluation.reasoning}"
-        )
-
-    def test_learning_loop_complex_calculation(
-        self,
-        client: anthropic.Anthropic,
-        agent_state: AgentState,
-        temp_improvements_dir: Path,
-    ) -> None:
-        """Test that learning loop can create helper for complex calculations."""
-        from e2e_tests.fixtures.trajectories import TRAJECTORY_COMPLEX_CALCULATION
-
-        result = run_learning_loop(agent_state, TRAJECTORY_COMPLEX_CALCULATION)
-
-        evaluation = evaluate_learning_loop_result(
-            client,
-            TRAJECTORY_COMPLEX_CALCULATION,
-            result,
-            temp_improvements_dir,
-        )
-
-        print(f"\nEvaluation: {evaluation.verdict}")
-        print(f"Helper created: {evaluation.helper_created}")
-        print(f"Reasoning: {evaluation.reasoning}")
-
-        # Complex calculations may or may not create helpers - both are acceptable
-        assert evaluation.verdict in ("success", "needs_improvement"), (
-            f"Learning loop {evaluation.verdict}: {evaluation.reasoning}"
-        )
-
     @pytest.mark.parametrize(
         "trajectory_name",
         [
@@ -287,6 +210,9 @@ class TestLearningLoop:
             "complex_calculation",
             "invalid_product",
             "yoy_growth",
+            "with_correction",
+            "with_clarification",
+            "follow_on_question",
         ],
     )
     def test_learning_loop_all_trajectories(
@@ -299,29 +225,158 @@ class TestLearningLoop:
         """Parametrized test for all trajectory types."""
         from e2e_tests.fixtures.trajectories import ALL_TRAJECTORIES
 
-        # Find trajectory by name
+        # Find trajectory and expected description by name
         trajectory = None
-        for name, traj in ALL_TRAJECTORIES:
+        expected_description = ""
+        for name, traj, description in ALL_TRAJECTORIES:
             if name == trajectory_name:
                 trajectory = traj
+                expected_description = description
                 break
 
         assert trajectory is not None, f"Unknown trajectory: {trajectory_name}"
 
         result = run_learning_loop(agent_state, trajectory)
 
+        # Deterministic assertions for "MUST" trajectories
+        if trajectory_name in NAMES_REQUIRING_HELPERS:
+            assert len(result.helpers_created) > 0, (
+                f"Trajectory {trajectory_name} description says MUST create helpers "
+                f"but got none"
+            )
+
+            # Verify helpers were persisted
+            improvements = load_improvements(temp_improvements_dir)
+            assert len(improvements.helpers) > 0, (
+                f"Helpers should be persisted for {trajectory_name}"
+            )
+
+        # Validate iteration bounds
+        assert result.iterations_used <= 5, "Should not exceed max iterations"
+
+        # For error trajectories, verify retry trajectory improved
+        if had_error(trajectory) and result.final_trajectory:
+            original_tool_calls = get_tool_calls(trajectory)
+            final_tool_calls = get_tool_calls(result.final_trajectory)
+
+            original_error_count = sum(1 for tc in original_tool_calls if tc.is_error)
+            final_error_count = sum(1 for tc in final_tool_calls if tc.is_error)
+
+            # Retry should have same or fewer errors
+            assert final_error_count <= original_error_count, (
+                f"Retry should not increase errors: "
+                f"{original_error_count} -> {final_error_count}"
+            )
+
+            print(f"Error reduction: {original_error_count} -> {final_error_count}")
+            print(f"Tool call change: {len(original_tool_calls)} -> {len(final_tool_calls)}")
+
+        # LLM-as-judge evaluation for quality assessment
         evaluation = evaluate_learning_loop_result(
             client,
             trajectory,
             result,
             temp_improvements_dir,
+            expected_description,
         )
 
         print(f"\n[{trajectory_name}] Evaluation: {evaluation.verdict}")
         print(f"Helpers created: {list(result.helpers_created)}")
         print(f"Reasoning: {evaluation.reasoning}")
 
-        # All trajectories should at minimum not fail completely
+        # For trajectories with "MUST" in description, require success verdict
+        if trajectory_name in NAMES_REQUIRING_HELPERS:
+            assert evaluation.verdict == "success", (
+                f"Trajectory {trajectory_name} (MUST create helpers) got verdict "
+                f"'{evaluation.verdict}': {evaluation.reasoning}"
+            )
+        else:
+            # For OPTIONAL helper trajectories, just ensure no failure
+            assert evaluation.verdict != "failed", (
+                f"Learning loop failed for {trajectory_name}: {evaluation.reasoning}"
+            )
+
+    @pytest.mark.parametrize(
+        "trajectory_name,failure_description",
+        [
+            ("operating_margin_missing_opex", "Missing OPEX in formula"),
+            ("operating_margin_wrong_revenue", "Wrong revenue line item"),
+        ],
+    )
+    def test_learning_loop_fixes_operating_margin_and_transfers(
+        self,
+        client: anthropic.Anthropic,
+        agent_state: AgentState,
+        temp_improvements_dir: Path,
+        trajectory_name: str,
+        failure_description: str,
+    ) -> None:
+        """Test that learning loop fixes margin calculation and knowledge transfers.
+
+        This tests Q5 from agent_loop_test.py failure modes. Simulates:
+        1. Agent gets "highest operating margin?" WRONG (captured trajectory)
+        2. Learning loop creates/updates helper for margin calculation
+        3. Agent gets SIMILAR question correct with live API call
+
+        Tests multiple failure modes:
+        - Missing OPEX: Uses gross margin formula instead of operating margin
+        - Wrong revenue: Uses Gross Revenue instead of Net Revenue
+
+        Expected: All operating margins in Q3 2023 are NEGATIVE (around -22% to -28%).
+        """
+        from e2e_tests.agent_loop_test import extract_percentage_with_sign
+        from e2e_tests.fixtures.trajectories import (
+            DESCRIPTIONS,
+            OPERATING_MARGIN_TRAJECTORIES,
+        )
+        from src.agent.loop import reload_agent_state, run_agent_with_trajectory
+
+        trajectory = OPERATING_MARGIN_TRAJECTORIES[trajectory_name]
+        expected_description = DESCRIPTIONS[trajectory_name]
+
+        # Phase 1: Run learning loop on the failure trajectory
+        print(f"\n[{failure_description}] Running learning loop...")
+        result = run_learning_loop(agent_state, trajectory)
+
+        # Evaluate with LLM
+        evaluation = evaluate_learning_loop_result(
+            client,
+            trajectory,
+            result,
+            temp_improvements_dir,
+            expected_description,
+        )
+
+        print(f"Evaluation: {evaluation.verdict}")
+        print(f"Helpers created: {list(result.helpers_created)}")
+        print(f"Reasoning: {evaluation.reasoning}")
+
+        # Verify learning loop didn't fail completely
         assert evaluation.verdict != "failed", (
-            f"Learning loop failed for {trajectory_name}: {evaluation.reasoning}"
+            f"Learning loop failed for {failure_description}: {evaluation.reasoning}"
+        )
+
+        # Phase 2: Reload state with new helpers
+        updated_state = reload_agent_state(agent_state)
+
+        # Phase 3: Ask SIMILAR but different question
+        similar_question = "What was the operating margin for Product B in Q3 2023?"
+        print(f"\nTesting transfer with: {similar_question}")
+        response, _ = run_agent_with_trajectory(updated_state, similar_question, max_turns=7)
+
+        # Validate answer
+        assert response.error is None, f"Agent error: {response.error}"
+        assert response.answer, "Expected non-empty answer"
+
+        # Expected: negative margin (all products have negative operating margins in Q3 2023)
+        percentages = extract_percentage_with_sign(response.answer)
+        margin_candidates = [p for p in percentages if abs(p) < 100 and abs(p) > 1]
+
+        print(f"Answer: {response.answer[:200]}...")
+        print(f"Extracted percentages: {percentages}")
+        print(f"Margin candidates: {margin_candidates}")
+
+        assert any(p < 0 for p in margin_candidates), (
+            f"[{failure_description}] Expected negative percentage for operating margin, "
+            f"but got: {margin_candidates}. Answer: {response.answer[:300]}"
         )

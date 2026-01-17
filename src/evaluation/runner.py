@@ -10,7 +10,7 @@ from pathlib import Path
 from rich.console import Console
 
 from src.agent.learning_loop import run_learning_loop
-from src.agent.loop import create_agent, run_agent, run_agent_with_trajectory
+from src.agent.loop import create_agent, run_agent_with_trajectory
 from src.agent.state import AgentResponse
 from src.config import Config
 from src.evaluation.ordering import OrderingStrategy
@@ -37,7 +37,7 @@ def run_single_question_vanilla(
     state = create_agent(config)
 
     start_time = time.perf_counter()
-    response = run_agent(state, question.text, max_turns=max_turns)
+    response, _ = run_agent_with_trajectory(state, question.text, max_turns=max_turns)
     elapsed = time.perf_counter() - start_time
 
     success, verdict = _evaluate_response(response)

@@ -5,6 +5,7 @@ from src.agent.learning_loop import run_learning_loop
 from src.agent.loop import create_agent, reload_agent_state, run_agent_with_trajectory
 from src.agent.trajectory import with_feedback
 from src.config import load_config
+from src.display import display_answer, display_error, phase_footer, phase_header
 
 console = Console()
 
@@ -54,13 +55,18 @@ def main() -> None:
             console.print("[dim]Goodbye![/dim]")
             break
 
-        with console.status("Thinking..."):
-            response, trajectory = run_agent_with_trajectory(state, question)
+        # User-Interaction Agent phase
+        question_preview = question[:50] + "..." if len(question) > 50 else question
+        phase_header("User-Interaction Agent", "user_interaction", question_preview)
+
+        response, trajectory = run_agent_with_trajectory(state, question)
 
         if response.error:
-            console.print(f"[red]Error: {response.error}[/red]")
+            display_error(response.error)
         else:
-            console.print(f"\n[bold]Answer:[/bold] {response.answer}\n")
+            display_answer(response.answer)
+
+        phase_footer("user_interaction")
 
         # Collect user feedback
         feedback = collect_feedback()
@@ -68,17 +74,20 @@ def main() -> None:
             trajectory = with_feedback(trajectory, feedback)
             console.print("[dim]Feedback recorded for learning.[/dim]")
 
-        # Run learning loop to potentially improve for next time
-        with console.status("Learning..."):
-            learning_result = run_learning_loop(state, trajectory)
+        # Learning Loop phase
+        phase_header("Learning Loop", "learning_loop")
+
+        learning_result = run_learning_loop(state, trajectory)
 
         if learning_result.helpers_created or learning_result.helpers_updated:
             console.print(
-                f"[dim]Learned: created {len(learning_result.helpers_created)} helpers, "
-                f"updated {len(learning_result.helpers_updated)} helpers[/dim]"
+                f"[green]Learned: created {len(learning_result.helpers_created)} helpers, "
+                f"updated {len(learning_result.helpers_updated)} helpers[/green]"
             )
             # Reload state with new improvements
             state = reload_agent_state(state)
+
+        phase_footer("learning_loop")
 
 
 if __name__ == "__main__":

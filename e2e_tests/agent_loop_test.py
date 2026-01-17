@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from src.agent.loop import create_agent, run_agent
+from src.agent.loop import create_agent, run_agent_with_trajectory
 from src.agent.state import AgentResponse
 from src.config import Config
 
@@ -329,7 +329,7 @@ def test_progressive_questions() -> None:
         print(f"Testing: {question.description}")
         print("=" * 60)
 
-        response = run_agent(agent_state, question.question, max_turns=question.max_turns)
+        response, _ = run_agent_with_trajectory(agent_state, question.question, max_turns=question.max_turns)
         results.append((question, response))
 
         # Validate immediately so we fail fast

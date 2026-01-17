@@ -297,7 +297,83 @@ TRAJECTORY_YOY_GROWTH = Trajectory(
 )
 
 
-# Scenario 7: User provides correction
+# Scenario 7a: Operating margin calculation error - Missing OPEX
+# Expected: Learning loop should create helper with correct operating margin formula
+# This tests Q5 from agent_loop_test.py failure mode: agent calculates gross margin instead
+TRAJECTORY_OPERATING_MARGIN_MISSING_OPEX = Trajectory(
+    messages=(
+        UserInput(content="Which product had the highest operating margin in Q3 2023?"),
+        ToolCall(
+            name="execute_code",
+            input={
+                "code": '''def analyze(df):
+    # WRONG: This is Gross Margin, not Operating Margin (missing OPEX)
+    results = {}
+    for product in ['Product A', 'Product B', 'Product C', 'Product D']:
+        mask = (
+            (df['Product'] == product) &
+            (df['Fiscal Quarter'] == 'Q3') &
+            (df['Fiscal Year'] == 2023)
+        )
+        revenue = df.loc[mask & (df['FSLine Statement L1'] == 'Net Revenue'), 'Amount in USD'].sum()
+        cogs = df.loc[mask & (df['FSLine Statement L1'] == 'Cost of Goods Sold'), 'Amount in USD'].sum()
+        # Missing OPEX! This calculates Gross Margin, not Operating Margin
+        margin = ((revenue - cogs) / revenue) * 100
+        results[product] = margin
+        print(f'{product}: {margin:.2f}%')
+
+    best = max(results, key=results.get)
+    return f'{best} had the highest operating margin at {results[best]:.2f}%'
+'''
+            },
+            result="Product A: 27.56%\nProduct B: 28.72%\nProduct C: 24.82%\nProduct D: 23.45%\nProduct B had the highest operating margin at 28.72%",
+            is_error=False,
+        ),
+        AgentOutput(content="**Product B** had the highest operating margin in Q3 2023 with 28.72%."),
+    ),
+    error=None,  # No execution error, but wrong answer (all should be negative)
+)
+
+
+# Scenario 7b: Operating margin calculation error - Wrong revenue line
+# Expected: Learning loop should create helper that uses Net Revenue (L1), not Gross Revenue (L2)
+TRAJECTORY_OPERATING_MARGIN_WRONG_REVENUE = Trajectory(
+    messages=(
+        UserInput(content="Which product had the highest operating margin in Q3 2023?"),
+        ToolCall(
+            name="execute_code",
+            input={
+                "code": '''def analyze(df):
+    # WRONG: Uses Gross Revenue (L2) instead of Net Revenue (L1)
+    results = {}
+    for product in ['Product A', 'Product B', 'Product C', 'Product D']:
+        mask = (
+            (df['Product'] == product) &
+            (df['Fiscal Quarter'] == 'Q3') &
+            (df['Fiscal Year'] == 2023)
+        )
+        # Wrong: Using FSLine Statement L2 == 'Gross Revenue' instead of L1 == 'Net Revenue'
+        revenue = df.loc[mask & (df['FSLine Statement L2'] == 'Gross Revenue'), 'Amount in USD'].sum()
+        cogs = df.loc[mask & (df['FSLine Statement L1'] == 'Cost of Goods Sold'), 'Amount in USD'].sum()
+        opex = df.loc[mask & (df['FSLine Statement L1'] == 'OPEX'), 'Amount in USD'].sum()
+        margin = ((revenue - cogs - opex) / revenue) * 100
+        results[product] = margin
+        print(f'{product}: {margin:.2f}%')
+
+    best = max(results, key=results.get)
+    return f'{best} had the highest operating margin at {results[best]:.2f}%'
+'''
+            },
+            result="Product A: 18.34%\nProduct B: 17.89%\nProduct C: 15.21%\nProduct D: 14.67%\nProduct A had the highest operating margin at 18.34%",
+            is_error=False,
+        ),
+        AgentOutput(content="**Product A** had the highest operating margin in Q3 2023 with 18.34%."),
+    ),
+    error=None,  # No execution error, but wrong answer (all should be negative)
+)
+
+
+# Scenario 8: User provides correction
 # Expected: Learning loop should analyze the correction and potentially create helper or save knowledge
 TRAJECTORY_WITH_CORRECTION = Trajectory(
     messages=(
@@ -321,16 +397,131 @@ TRAJECTORY_WITH_CLARIFICATION = Trajectory(
 )
 
 
+# Scenario 9: User asks a follow-on question
+# Expected: Learning loop should handle multi-turn conversations where user asks related questions
+TRAJECTORY_FOLLOW_ON_QUESTION = Trajectory(
+    messages=(
+        UserInput(content="What was the revenue for Product A in Q1 2023?"),
+        ToolCall(
+            name="execute_code",
+            input={
+                "code": '''def analyze(df):
+    # Filter for Product A, Q1 2023, Net Revenue
+    mask = (
+        (df["Product"] == "Product A") &
+        (df["Fiscal Quarter"] == "Q1") &
+        (df["Fiscal Year"] == 2023) &
+        (df["FSLine Statement L1"] == "Net Revenue")
+    )
+    result = df.loc[mask, "Amount in USD"].sum()
+    return f"Revenue: ${result:,.2f}"'''
+            },
+            result="Revenue: $2,847,123.45",
+            is_error=False,
+        ),
+        AgentOutput(content="The revenue for Product A in Q1 2023 was **$2,847,123.45**."),
+        UserInput(content="What about Q2?"),  # Follow-on question referencing prior context
+        ToolCall(
+            name="execute_code",
+            input={
+                "code": '''def analyze(df):
+    # Filter for Product A, Q2 2023, Net Revenue (follow-on from previous question)
+    mask = (
+        (df["Product"] == "Product A") &
+        (df["Fiscal Quarter"] == "Q2") &
+        (df["Fiscal Year"] == 2023) &
+        (df["FSLine Statement L1"] == "Net Revenue")
+    )
+    result = df.loc[mask, "Amount in USD"].sum()
+    return f"Revenue: ${result:,.2f}"'''
+            },
+            result="Revenue: $3,012,456.78",
+            is_error=False,
+        ),
+        AgentOutput(content="The revenue for Product A in Q2 2023 was **$3,012,456.78**."),
+    ),
+    error=None,
+)
+
+
+# Expected learning descriptions for LLM-as-judge evaluation
+# These tell the evaluator exactly what to look for in each scenario
+DESCRIPTIONS: dict[str, str] = {
+    "error_then_recovery": """
+KeyError recovery pattern: agent assumed 'Quarter' column but actual name was 'Fiscal Quarter'.
+A helper MUST be created that enables column name/value discovery BEFORE filtering. Should be
+general-purpose (any column), not hardcoded. Success = helper prevents this class of KeyError.
+""",
+    "success_no_error": """
+Clean execution with no errors - simple filter and aggregation. Helper creation is OPTIONAL.
+Not creating a helper is perfectly valid. If one is created, it should abstract a genuinely
+reusable pattern, not just wrap the specific query.
+""",
+    "empty_result": """
+Agent filtered on 'France' which doesn't exist, got empty results, then discovered available
+countries. A helper MUST be created for pre-validating filter values before applying them.
+Should be general-purpose (any column) and return available alternatives when value not found.
+""",
+    "complex_calculation": """
+Multi-step operating margin calculation executed successfully. Helper creation is OPTIONAL
+since no error occurred. If created, should correctly abstract the formula with validation
+(zero revenue, missing data) and be parameterized for any product/period.
+""",
+    "invalid_product": """
+Agent filtered on 'Product E' which doesn't exist, got $0.00 (silent failure), then discovered
+available products. A helper MUST be created to validate categorical values before filtering
+and prevent silent failures. Should return available options, be general-purpose.
+""",
+    "yoy_growth": """
+Simple year-over-year calculation executed successfully. Helper creation is OPTIONAL and
+generally not needed for such simple arithmetic. Not creating a helper is the preferred outcome.
+""",
+    "operating_margin_missing_opex": """
+WRONG ANSWER: Agent calculated Gross Margin (Revenue - COGS) instead of Operating Margin
+(Revenue - COGS - OPEX). Result shows positive margins (27-29%) when they should ALL be
+negative (around -22% to -28%). Agent identified Product B as highest, but Product C has
+the highest (least negative) operating margin at -22.19%. A helper MUST be created that
+implements the CORRECT formula: Operating Margin = (Net Revenue - COGS - OPEX) / Net Revenue.
+""",
+    "operating_margin_wrong_revenue": """
+WRONG ANSWER: Agent used Gross Revenue (FSLine Statement L2) instead of Net Revenue
+(FSLine Statement L1). Result shows positive margins (14-18%) when they should ALL be
+negative. Agent identified Product A as highest, but Product C has the highest (least
+negative) operating margin. A helper MUST be created that uses the correct revenue line
+item (Net Revenue from L1) and implements the full formula correctly.
+""",
+    "with_correction": """
+User provided domain knowledge: "Premium products are Product A and Product B". The learning
+loop should save this as knowledge or create a helper that classifies products. Helper creation
+is OPTIONAL but saving the knowledge mapping is valuable.
+""",
+    "with_clarification": """
+User defined regional groupings: North America (US, Canada), Europe (UK, Germany), APAC (Japan,
+Australia). The learning loop should save this as knowledge or create a region mapping helper.
+Helper creation is OPTIONAL but saving the knowledge mapping is valuable.
+""",
+    "follow_on_question": """
+Multi-turn conversation where user asks a follow-on question ("What about Q2?") that references
+prior context (Product A revenue in Q1 2023). This tests that the agent correctly interprets
+context from the conversation. Helper creation is OPTIONAL - the primary test is that the
+learning loop can process multi-turn trajectories without errors.
+""",
+}
+
 # All trajectory fixtures for parametrized testing
-ALL_TRAJECTORIES = [
-    ("error_then_recovery", TRAJECTORY_ERROR_THEN_RECOVERY),
-    ("success_no_error", TRAJECTORY_SUCCESS_NO_ERROR),
-    ("empty_result", TRAJECTORY_EMPTY_RESULT),
-    ("complex_calculation", TRAJECTORY_COMPLEX_CALCULATION),
-    ("invalid_product", TRAJECTORY_INVALID_PRODUCT),
-    ("yoy_growth", TRAJECTORY_YOY_GROWTH),
-    ("with_correction", TRAJECTORY_WITH_CORRECTION),
-    ("with_clarification", TRAJECTORY_WITH_CLARIFICATION),
+# Format: (name, trajectory, expected_learning_description)
+ALL_TRAJECTORIES: list[tuple[str, Trajectory, str]] = [
+    ("error_then_recovery", TRAJECTORY_ERROR_THEN_RECOVERY, DESCRIPTIONS["error_then_recovery"]),
+    ("success_no_error", TRAJECTORY_SUCCESS_NO_ERROR, DESCRIPTIONS["success_no_error"]),
+    ("empty_result", TRAJECTORY_EMPTY_RESULT, DESCRIPTIONS["empty_result"]),
+    ("complex_calculation", TRAJECTORY_COMPLEX_CALCULATION, DESCRIPTIONS["complex_calculation"]),
+    ("invalid_product", TRAJECTORY_INVALID_PRODUCT, DESCRIPTIONS["invalid_product"]),
+    ("yoy_growth", TRAJECTORY_YOY_GROWTH, DESCRIPTIONS["yoy_growth"]),
+    ("operating_margin_missing_opex", TRAJECTORY_OPERATING_MARGIN_MISSING_OPEX, DESCRIPTIONS["operating_margin_missing_opex"]),
+    ("operating_margin_wrong_revenue", TRAJECTORY_OPERATING_MARGIN_WRONG_REVENUE, DESCRIPTIONS["operating_margin_wrong_revenue"]),
+    ("with_correction", TRAJECTORY_WITH_CORRECTION, DESCRIPTIONS["with_correction"]),
+    ("with_clarification", TRAJECTORY_WITH_CLARIFICATION, DESCRIPTIONS["with_clarification"]),
+    ("follow_on_question", TRAJECTORY_FOLLOW_ON_QUESTION, DESCRIPTIONS["follow_on_question"]),
 ]
 
 # Trajectories where we expect the learning loop to create helpers
@@ -339,6 +530,8 @@ TRAJECTORIES_EXPECTING_HELPERS = [
     TRAJECTORY_EMPTY_RESULT,  # Should learn validation helper
     TRAJECTORY_COMPLEX_CALCULATION,  # Should learn calculation helper
     TRAJECTORY_INVALID_PRODUCT,  # Should learn product validation
+    TRAJECTORY_OPERATING_MARGIN_MISSING_OPEX,  # Should learn correct margin formula
+    TRAJECTORY_OPERATING_MARGIN_WRONG_REVENUE,  # Should learn correct revenue line
 ]
 
 # Trajectories where helpers may or may not be created
@@ -352,3 +545,10 @@ TRAJECTORIES_WITH_FEEDBACK = [
     TRAJECTORY_WITH_CORRECTION,
     TRAJECTORY_WITH_CLARIFICATION,
 ]
+
+# Operating margin failure trajectories for Q5 test (learning loop transfer test)
+# These test that learning from one operating margin failure transfers to similar questions
+OPERATING_MARGIN_TRAJECTORIES: dict[str, Trajectory] = {
+    "operating_margin_missing_opex": TRAJECTORY_OPERATING_MARGIN_MISSING_OPEX,
+    "operating_margin_wrong_revenue": TRAJECTORY_OPERATING_MARGIN_WRONG_REVENUE,
+}

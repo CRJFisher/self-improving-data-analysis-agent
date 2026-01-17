@@ -18,6 +18,13 @@ from anthropic.types import MessageParam
 from rich.console import Console
 
 from src.agent.evaluator import EvaluatorDecision, run_evaluator
+from src.display import (
+    decision_display,
+    display_helper_code,
+    iteration_header,
+    phase_footer,
+    phase_header,
+)
 from src.agent.loop import run_agent_with_trajectory
 from src.agent.state import AgentState
 from src.agent.tool_editor import build_tool_editor_prompt, get_tools as get_tool_editor_tools
@@ -26,6 +33,7 @@ from src.agent.trajectory import (
     Trajectory,
     TrajectoryWithImprovements,
     get_question,
+    get_tool_calls,
 )
 from src.memory.store import (
     PendingHelper,
@@ -38,6 +46,20 @@ from src.memory.store import (
 console = Console()
 
 DEFAULT_MAX_ITERATIONS = 5
+
+
+def _format_tool_outputs(trajectory: Trajectory) -> str:
+    """Format tool call results from a trajectory for feedback."""
+    tool_calls = get_tool_calls(trajectory)
+    if not tool_calls:
+        return "(No tool calls)"
+
+    lines = []
+    for i, tc in enumerate(tool_calls, 1):
+        error_marker = " [ERROR]" if tc.is_error else ""
+        result = tc.result[:300] + "..." if tc.result and len(tc.result) > 300 else tc.result
+        lines.append(f"{i}. `{tc.name}`{error_marker}: {result}")
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -77,17 +99,26 @@ def run_learning_loop(
     original_trajectory = trajectory
     current_trajectory = trajectory
     final_decision: EvaluatorDecision | None = None
-    tool_editor_feedback: str | None = None
+    suggestion_for_improvement: str | None = None
+    previous_pending: PendingImprovements | None = None
+    previous_retry_trajectory: Trajectory | None = None
     iteration = 0
 
     for iteration in range(1, max_iterations + 1):
-        console.print(f"[dim]Learning loop iteration {iteration}/{max_iterations}[/dim]")
+        iteration_header(iteration, max_iterations)
 
         # 1. Run Tool-Editor Agent (does NOT persist helpers)
+        phase_header("Tool-Editor", "tool_editor", f"Iteration {iteration}")
         trajectory_with_improvements = run_tool_editor(
-            state, current_trajectory, iteration, feedback=tool_editor_feedback
+            state,
+            current_trajectory,
+            iteration,
+            feedback=suggestion_for_improvement,
+            previous_pending=previous_pending,
+            retry_trajectory=previous_retry_trajectory,
         )
         pending = trajectory_with_improvements.pending_improvements
+        phase_footer("tool_editor")
 
         # Track all changes
         all_helpers_created.extend(pending.helpers_created)
@@ -99,7 +130,10 @@ def run_learning_loop(
                 decision="PERSIST_AND_STOP",
                 reason="No helpers were created or updated - nothing to test",
             )
-            console.print(f"[dim]Evaluator: {final_decision.decision} - {final_decision.reason}[/dim]")
+            decision_display(
+                final_decision.decision,
+                final_decision.reason,
+            )
             break
 
         # 3. Inject pending improvements into state (in-memory only)
@@ -113,13 +147,15 @@ def run_learning_loop(
         )
 
         # 4. Re-run User-Interaction Agent with the same question
-        console.print("[dim]Re-running with new helpers...[/dim]")
+        phase_header("Retry Execution", "retry", "With new helpers")
         _, retry_trajectory = run_agent_with_trajectory(
             state_with_pending,
             get_question(original_trajectory),  # Always use original question
         )
+        phase_footer("retry")
 
         # 5. Run Evaluator to compare original vs retry trajectory
+        phase_header("Evaluator", "evaluator", "Comparing trajectories")
         decision = run_evaluator(
             client=state.client,
             model=state.model,
@@ -131,20 +167,30 @@ def run_learning_loop(
         )
         final_decision = decision
 
-        console.print(f"[dim]Evaluator: {decision.decision} - {decision.reason}[/dim]")
-
         # 6. If learning was successful, persist helpers and stop
         if decision.decision == "PERSIST_AND_STOP":
             persist_pending_improvements(pending, state.improvements_path)
-            console.print(f"[green]Persisted {len(pending.pending_helpers)} helper(s)[/green]")
+            decision_display(
+                decision.decision,
+                decision.reason,
+                helpers_persisted=len(pending.pending_helpers),
+            )
+            phase_footer("evaluator")
             current_trajectory = retry_trajectory
             break
 
         # 7. If RERUN_TOOL_EDITOR, continue with feedback
-        tool_editor_feedback = decision.tool_editor_feedback
+        suggestion_for_improvement = decision.suggestion_for_improvement
+        decision_display(
+            decision.decision,
+            decision.reason,
+            suggestion=suggestion_for_improvement,
+        )
+        phase_footer("evaluator")
+
+        previous_pending = pending
+        previous_retry_trajectory = retry_trajectory
         current_trajectory = retry_trajectory
-        if tool_editor_feedback:
-            console.print(f"[yellow]Tool-Editor feedback: {tool_editor_feedback}[/yellow]")
 
     return LearningLoopResult(
         final_trajectory=current_trajectory,
@@ -160,6 +206,8 @@ def run_tool_editor(
     trajectory: Trajectory,
     iteration: int,
     feedback: str | None = None,
+    previous_pending: PendingImprovements | None = None,
+    retry_trajectory: Trajectory | None = None,
 ) -> TrajectoryWithImprovements:
     """Run the Tool-Editor Agent to potentially create/edit helpers.
 
@@ -170,7 +218,9 @@ def run_tool_editor(
         state: Current agent state
         trajectory: Trajectory to analyze
         iteration: Current iteration number
-        feedback: Optional feedback from evaluator on previous iteration
+        feedback: Optional suggestion for improvement from evaluator
+        previous_pending: Helpers created in the previous iteration
+        retry_trajectory: Trajectory from the retry run with previous helpers
 
     Returns:
         TrajectoryWithImprovements with pending helpers (not persisted)
@@ -181,18 +231,33 @@ def run_tool_editor(
     # Build the Tool-Editor prompt
     system_prompt = build_tool_editor_prompt(trajectory, improvements)
 
-    # Add feedback section if provided
-    if feedback:
-        system_prompt += f"""
+    # Add previous iteration context if this is a retry
+    if feedback or previous_pending:
+        system_prompt += """
 
-## Feedback from Previous Iteration
+## Previous Iteration Results
 
-The evaluator provided the following feedback on the helpers you created:
-
-{feedback}
-
-Please address this feedback when creating or updating helpers.
 """
+        # Show what helpers were created
+        if previous_pending and previous_pending.had_changes:
+            system_prompt += "### Helpers You Created\n\n"
+            for ph in previous_pending.pending_helpers:
+                action = "Updated" if ph.is_update else "Created"
+                system_prompt += f"**{action}: {ph.helper.name}**\n"
+                system_prompt += f"- Description: {ph.helper.description}\n"
+                system_prompt += f"```python\n{ph.helper.code}\n```\n\n"
+
+        # Show the retry trajectory tool outputs
+        if retry_trajectory:
+            system_prompt += "### Tool Outputs from Retry Run\n\n"
+            system_prompt += _format_tool_outputs(retry_trajectory)
+            system_prompt += "\n\n"
+
+        # Show the suggestion for improvement
+        if feedback:
+            system_prompt += f"### Suggestion for Improvement\n\n{feedback}\n"
+
+        system_prompt += "\nPlease address this feedback when updating your helpers."
 
     # Get tool definitions
     tools = get_tool_editor_tools()
@@ -248,8 +313,13 @@ Please address this feedback when creating or updating helpers.
                             # Update existing names for tracking
                             existing_helper_names.add(pending_helper.helper.name)
 
-                            action = "Updating" if pending_helper.is_update else "Creating"
-                            console.print(f"[{'yellow' if pending_helper.is_update else 'green'}]{action} helper: {pending_helper.helper.name}[/]")
+                            # Display helper code with syntax highlighting
+                            display_helper_code(
+                                name=pending_helper.helper.name,
+                                code=pending_helper.helper.code,
+                                description=pending_helper.helper.description,
+                                is_update=pending_helper.is_update,
+                            )
 
                             tool_results.append({
                                 "type": "tool_result",

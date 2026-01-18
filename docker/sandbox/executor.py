@@ -81,23 +81,26 @@ def main():
         code = code_path.read_text()
 
         # Execute the code to define the analyze function
-        exec_globals = {
+        # Use a single namespace dict so that helper functions defined alongside
+        # analyze() are visible when analyze() is called. When exec() uses
+        # separate globals/locals, functions get defined in locals but their
+        # __globals__ points to globals, causing NameError for sibling functions.
+        namespace = {
             "pd": pd,
             "np": np,
             "df": df,
             "__builtins__": __builtins__,
         }
-        exec_locals = {}
 
-        exec(code, exec_globals, exec_locals)
+        exec(code, namespace)
 
         # Check that analyze function was defined
-        if "analyze" not in exec_locals:
+        if "analyze" not in namespace:
             result["error"] = "Code must define an 'analyze(df)' function"
             return
 
         # Call the analyze function
-        analyze_fn = exec_locals["analyze"]
+        analyze_fn = namespace["analyze"]
         value = analyze_fn(df)
 
         # Serialize the result

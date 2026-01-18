@@ -22,7 +22,11 @@
       "Bash(uvx ruff check:*)",
       "Bash(npx pyright:*)",
       "Bash(head:*)",
-      "Bash(wc:*)"
+      "Bash(wc:*)",
+      "Bash(docker run:*)",
+      "Bash(grep:*)",
+      "Bash(set -a)",
+      "Bash(set +a)"
     ]
   },
   "hooks": {

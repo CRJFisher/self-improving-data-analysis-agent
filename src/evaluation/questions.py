@@ -451,11 +451,11 @@ QUESTIONS: tuple[Question, ...] = (
     ),
     Question(
         id="Q56",
-        text="What percentage of Product C's 2023 costs was Direct Materials?",
+        text="What percentage of Product C's 2023 total operating costs (COGS + OPEX) was Direct Materials?",
         formula_id="F14",
         difficulty="very_hard",
         schema_knowledge=("S1", "S3", "S5", "S7"),
-        formulas=("F5", "F2", "F14"),
+        formulas=("F5", "F6", "F2", "F14"),
         answer_type="numeric",
     ),
     Question(

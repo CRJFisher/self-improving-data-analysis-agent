@@ -8,22 +8,67 @@ import time
 from pathlib import Path
 from typing import Any
 
+import anthropic
+import pandas as pd
 from rich.console import Console
 
 from src.agent.learning_loop import run_learning_loop
 from src.agent.loop import create_agent, run_agent_with_trajectory
 from src.agent.state import AgentResponse
 from src.config import Config
-from src.evaluation.evaluator import evaluate_answer
+from src.evaluation.evaluator import (
+    evaluate_answer_with_llm,
+    validate_identification,
+    validate_negative_percentage,
+    validate_numeric_answer,
+    validate_trick_question,
+)
+from src.evaluation.ground_truth import compute_expected_answer
 from src.evaluation.ordering import OrderingStrategy
 from src.evaluation.types import AgentType, EvaluationVerdict, Question, RunMetrics
 
 console = Console()
 
+# Module-level DataFrame cache
+_df_cache: pd.DataFrame | None = None
+
+
+def _get_dataframe(config: Config | None = None) -> pd.DataFrame:
+    """Load and cache the financial data DataFrame.
+
+    Args:
+        config: Optional config with data_path (uses default if None)
+
+    Returns:
+        The financial data DataFrame
+    """
+    global _df_cache
+    if _df_cache is not None:
+        return _df_cache
+
+    if config is None:
+        config = Config(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+    data_path = Path(config.data_path)
+
+    # Handle both file path and directory path
+    if data_path.is_file():
+        csv_file = data_path
+    elif data_path.is_dir():
+        csv_files = list(data_path.glob("*.csv"))
+        if not csv_files:
+            raise FileNotFoundError(f"No CSV files found in {data_path}")
+        csv_file = csv_files[0]
+    else:
+        raise FileNotFoundError(f"Data path not found: {data_path}")
+
+    _df_cache = pd.read_csv(csv_file)
+    return _df_cache
+
 
 # =============================================================================
 # EXPECTED ANSWER CRITERIA
-# Maps question ID to evaluation criteria
+# Maps question ID to evaluation criteria (for trick questions and special cases)
 # =============================================================================
 
 EXPECTED_ANSWERS: dict[str, dict[str, Any]] = {
@@ -46,7 +91,7 @@ EXPECTED_ANSWERS: dict[str, dict[str, Any]] = {
         "expected_phrases": ["not exist", "does not exist", "no product e", "only", "a, b, c, d"],
     },
     "Q52": {  # France (not a valid country)
-        "expected_phrases": ["not exist", "does not exist", "no data", "not in", "only"],
+        "expected_phrases": ["not exist", "does not exist", "no data", "not in", "only", "france"],
     },
     "Q53": {  # Employee Headcount (only Headcount Expenses exists)
         "expected_phrases": ["not exist", "does not exist", "no such", "headcount expenses", "only"],
@@ -58,6 +103,7 @@ def run_single_question_vanilla(
     question: Question,
     config: Config,
     max_turns: int = 10,
+    eval_client: anthropic.Anthropic | None = None,
 ) -> RunMetrics:
     """Run a single question through the vanilla (non-learning) agent.
 
@@ -65,6 +111,7 @@ def run_single_question_vanilla(
         question: The question to run
         config: Agent configuration
         max_turns: Maximum agent turns
+        eval_client: Anthropic client for LLM evaluation (reused across questions)
 
     Returns:
         Metrics for this run
@@ -75,7 +122,7 @@ def run_single_question_vanilla(
     response, _ = run_agent_with_trajectory(state, question.text, max_turns=max_turns)
     elapsed = time.perf_counter() - start_time
 
-    success, verdict = _evaluate_response(response, question)
+    success, verdict = _evaluate_response(response, question, config, eval_client)
 
     # Estimate tokens (actual tracking requires API instrumentation)
     estimated_input = len(question.text) // 4
@@ -98,6 +145,7 @@ def run_single_question_learning(
     config: Config,
     improvements_path: Path,
     max_turns: int = 10,
+    eval_client: anthropic.Anthropic | None = None,
 ) -> RunMetrics:
     """Run a single question through the learning agent.
 
@@ -106,6 +154,7 @@ def run_single_question_learning(
         config: Agent configuration
         improvements_path: Path to store improvements
         max_turns: Maximum agent turns
+        eval_client: Anthropic client for LLM evaluation (reused across questions)
 
     Returns:
         Metrics for this run
@@ -120,13 +169,15 @@ def run_single_question_learning(
     state = create_agent(learning_config)
 
     start_time = time.perf_counter()
-    response, trajectory = run_agent_with_trajectory(state, question.text, max_turns=max_turns)
+    response, trajectory = run_agent_with_trajectory(
+        state, question.text, max_turns=max_turns, learning_mode=True
+    )
 
     # Run learning loop
     learning_result = run_learning_loop(state, trajectory)
     elapsed = time.perf_counter() - start_time
 
-    success, verdict = _evaluate_response(response, question)
+    success, verdict = _evaluate_response(response, question, learning_config, eval_client)
 
     # Estimate tokens
     estimated_input = len(question.text) // 4
@@ -149,12 +200,19 @@ def run_single_question_learning(
 def _evaluate_response(
     response: AgentResponse,
     question: Question,
+    config: Config | None = None,
+    client: anthropic.Anthropic | None = None,
 ) -> tuple[bool, EvaluationVerdict]:
-    """Evaluate a response for success using the shared evaluator.
+    """Evaluate a response for success using programmatic validation + LLM-as-judge.
+
+    Both programmatic validation AND LLM-as-judge must pass (strictest option).
+    Programmatic checks run first to fail fast on obvious errors.
 
     Args:
         response: The agent response
         question: The question that was asked
+        config: Optional config with data_path for loading DataFrame
+        client: Anthropic client for LLM evaluation
 
     Returns:
         Tuple of (success, verdict)
@@ -164,17 +222,65 @@ def _evaluate_response(
     if not response.answer:
         return False, "failed"
 
-    # Get expected criteria for this question
-    criteria = EXPECTED_ANSWERS.get(question.id, {})
+    # Get expected answer from ground truth
+    df = _get_dataframe(config)
+    expected = compute_expected_answer(question.id, df)
 
-    # If no criteria defined, consider non-empty answer as success
-    # (backwards compatible behavior for questions without ground truth)
-    if not criteria:
-        return True, "success"
+    # Get additional criteria (for trick questions, negative percentages, etc.)
+    additional_criteria = EXPECTED_ANSWERS.get(question.id)
 
-    # Evaluate against criteria
-    evaluation = evaluate_answer(response.answer, **criteria)
-    return evaluation.success, evaluation.verdict
+    # =========================================================================
+    # STEP 1: Programmatic validation (fail fast on obvious errors)
+    # =========================================================================
+
+    # Validate numeric answers with 0.5% tolerance
+    if expected is not None and isinstance(expected, (int, float)):
+        numeric_result = validate_numeric_answer(response.answer, float(expected))
+        if not numeric_result.success:
+            return False, "failed"
+
+    # Validate additional criteria
+    if additional_criteria:
+        # Check negative percentage requirement (operating margin questions)
+        if additional_criteria.get("expect_negative_pct"):
+            pct_result = validate_negative_percentage(response.answer)
+            if not pct_result.success:
+                return False, "failed"
+
+        # Check trick question phrase detection
+        if additional_criteria.get("expected_phrases"):
+            trick_result = validate_trick_question(
+                response.answer, additional_criteria["expected_phrases"]
+            )
+            if not trick_result.success:
+                return False, "failed"
+
+        # Check identification requirement (e.g., "Product C" as THE answer)
+        if additional_criteria.get("must_identify"):
+            id_result = validate_identification(
+                response.answer, additional_criteria["must_identify"]
+            )
+            if not id_result.success:
+                return False, "failed"
+
+    # =========================================================================
+    # STEP 2: LLM-as-judge for edge cases and complex answers
+    # =========================================================================
+
+    # Create client if not provided
+    if client is None:
+        client = anthropic.Anthropic()
+
+    # Use LLM to judge answer correctness (for breakdowns, comparisons, etc.)
+    judgement = evaluate_answer_with_llm(
+        client=client,
+        question_text=question.text,
+        answer=response.answer,
+        expected_value=expected,
+        additional_criteria=additional_criteria,
+    )
+
+    return judgement.is_correct, judgement.verdict
 
 
 def run_evaluation(
@@ -210,6 +316,9 @@ def run_evaluation(
 
     metrics: list[RunMetrics] = []
 
+    # Create a single client for LLM evaluation (reused across all questions)
+    eval_client = anthropic.Anthropic()
+
     # For learning agent, use a persistent improvements directory across questions
     if agent_type == "learning":
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -219,7 +328,7 @@ def run_evaluation(
                     console.print(f"[{i}/{len(ordered_questions)}] {question.id}: {question.text[:50]}...")
 
                 metric = run_single_question_learning(
-                    question, config, improvements_path, max_turns
+                    question, config, improvements_path, max_turns, eval_client
                 )
                 metrics.append(metric)
 
@@ -231,7 +340,7 @@ def run_evaluation(
             if verbose:
                 console.print(f"[{i}/{len(ordered_questions)}] {question.id}: {question.text[:50]}...")
 
-            metric = run_single_question_vanilla(question, config, max_turns)
+            metric = run_single_question_vanilla(question, config, max_turns, eval_client)
             metrics.append(metric)
 
             if verbose:

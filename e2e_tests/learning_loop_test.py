@@ -9,25 +9,20 @@ Requires ANTHROPIC_API_KEY environment variable.
 
 import os
 from pathlib import Path
-from typing import Literal
 
 import anthropic
 import pytest
-from pydantic import BaseModel
 
-from src.agent.learning_loop import LearningLoopResult, run_learning_loop
+from src.agent.learning_loop import run_learning_loop
 from src.agent.loop import create_agent
 from src.agent.state import AgentState
-from src.agent.trajectory import (
-    ToolCall,
-    Trajectory,
-    get_question,
-    get_tool_calls,
-    had_error,
-    had_recovery,
-)
+from src.agent.trajectory import get_tool_calls, had_error
 from src.config import Config
-from src.memory.store import load_improvements, load_knowledge
+from src.evaluation.evaluator import (
+    evaluate_learning_loop_result,
+    extract_percentage_with_sign,
+)
+from src.memory.store import load_improvements
 
 
 pytestmark = [
@@ -45,156 +40,6 @@ NAMES_REQUIRING_HELPERS = {
     "empty_result",  # "A helper MUST be created for pre-validating filter values"
     "invalid_product",  # "A helper MUST be created to validate categorical values"
 }
-
-
-EvaluationVerdict = Literal["failed", "needs_improvement", "success"]
-
-
-class LearningLoopEvaluation(BaseModel):
-    """Evaluation of a learning loop execution."""
-
-    verdict: EvaluationVerdict
-    helper_created: bool
-    helper_quality: str
-    helper_relevance: str
-    reasoning: str
-
-
-def evaluate_learning_loop_result(
-    client: anthropic.Anthropic,
-    trajectory: Trajectory,
-    learning_result: LearningLoopResult,
-    improvements_path: Path,
-    expected_description: str,
-) -> LearningLoopEvaluation:
-    """Use Claude to evaluate whether the learning loop produced good helpers.
-
-    Args:
-        client: Anthropic client
-        trajectory: The original trajectory that was analyzed
-        learning_result: The result from the learning loop
-        improvements_path: Path to load created helpers
-        expected_description: Description of expected learning outcome for this trajectory
-
-    Returns:
-        LearningLoopEvaluation with verdict and reasoning
-    """
-    # Load any created helpers to show their code
-    improvements = load_improvements(improvements_path)
-    helper_code = ""
-    for helper in improvements.helpers:
-        if helper.name in learning_result.helpers_created:
-            helper_code += f"\n--- {helper.name} ---\n{helper.code}\n"
-
-    # Load any saved knowledge entries
-    knowledge_entries = load_knowledge(improvements_path)
-    knowledge_text = ""
-    for entry in knowledge_entries:
-        knowledge_text += f"\n- {entry.key}: {entry.value}"
-
-    question = get_question(trajectory)
-    tool_calls = get_tool_calls(trajectory)
-
-    prompt = f"""Evaluate this learning loop execution.
-
-ORIGINAL TRAJECTORY:
-Question: {question}
-Had Error: {had_error(trajectory)}
-Had Recovery Pattern: {had_recovery(trajectory)}
-
-ERROR CONTEXT:
-{_format_error_context(trajectory)}
-
-TOOL CALLS:
-{_format_tool_calls_for_evaluation(tool_calls)}
-
-EXPECTED LEARNING OUTCOME:
-{expected_description.strip()}
-
-ACTUAL LEARNING OUTPUT:
-Helpers Created: {list(learning_result.helpers_created)}
-Helper Code:
-{helper_code if helper_code else "No helpers were created."}
-
-Knowledge Saved:
-{knowledge_text if knowledge_text else "No knowledge entries were saved."}
-
-EVALUATION:
-Judge the actual output against the EXPECTED LEARNING OUTCOME above.
-
-- "success": Meets the expected outcome criteria
-- "needs_improvement": Partially meets criteria but has issues
-- "failed": Required helper not created (when description says "MUST"), OR helper doesn't address the pattern
-
-Respond with a JSON object:
-{{
-    "verdict": "success" | "needs_improvement" | "failed",
-    "helper_created": true | false,
-    "helper_quality": "assessment of helper code quality if created",
-    "helper_relevance": "does it address the expected pattern?",
-    "reasoning": "why this verdict?"
-}}"""
-
-    response = client.beta.messages.parse(
-        model="claude-sonnet-4-5",
-        max_tokens=1024,
-        betas=["structured-outputs-2025-11-13"],
-        messages=[{"role": "user", "content": prompt}],
-        output_format=LearningLoopEvaluation,
-    )
-
-    if response.parsed_output is None:
-        return LearningLoopEvaluation(
-            verdict="needs_improvement",
-            helper_created=bool(learning_result.helpers_created),
-            helper_quality="Unable to parse evaluation",
-            helper_relevance="Unknown",
-            reasoning=f"Model response incomplete: stop_reason={response.stop_reason}",
-        )
-
-    return response.parsed_output
-
-
-def _format_tool_calls_for_evaluation(tool_calls: tuple[ToolCall, ...]) -> str:
-    """Format tool calls for the evaluation prompt."""
-    lines = []
-    for i, tc in enumerate(tool_calls, 1):
-        code = tc.input.get("code", "")[:300] if isinstance(tc.input, dict) else str(tc.input)[:300]
-        result = tc.result[:200] if tc.result else "None"
-        lines.append(f"{i}. {tc.name} (error={tc.is_error})")
-        lines.append(f"   Code: {code}...")
-        lines.append(f"   Result: {result}...")
-    return "\n".join(lines)
-
-
-def _format_error_context(trajectory: Trajectory) -> str:
-    """Format detailed error context for evaluation prompt.
-
-    Shows both:
-    - Trajectory-level DetectedError (from error detection)
-    - Tool call errors (is_error=True on individual calls)
-    """
-    lines = []
-
-    # Trajectory-level error (DetectedError from error detection)
-    if trajectory.error:
-        lines.append(f"Detected Error Type: {trajectory.error.error_type}")
-        lines.append(f"Error Message: {trajectory.error.message}")
-        if trajectory.error.code_executed:
-            lines.append(f"Code That Failed:\n{trajectory.error.code_executed[:500]}")
-        if trajectory.error.result_content:
-            lines.append(f"Error Output:\n{trajectory.error.result_content[:300]}")
-    else:
-        lines.append("Detected Error: None")
-
-    # Tool call errors (is_error=True on individual calls)
-    tool_calls = get_tool_calls(trajectory)
-    error_calls = [tc for tc in tool_calls if tc.is_error]
-    lines.append(f"\nTool Calls With Errors: {len(error_calls)} of {len(tool_calls)}")
-    for tc in error_calls:
-        lines.append(f"  - {tc.name}: {tc.result[:200] if tc.result else 'No result'}")
-
-    return "\n".join(lines)
 
 
 class TestLearningLoop:
@@ -328,7 +173,6 @@ class TestLearningLoop:
 
         Expected: All operating margins in Q3 2023 are NEGATIVE (around -22% to -28%).
         """
-        from e2e_tests.agent_loop_test import extract_percentage_with_sign
         from e2e_tests.fixtures.trajectories import (
             DESCRIPTIONS,
             OPERATING_MARGIN_TRAJECTORIES,
@@ -366,7 +210,9 @@ class TestLearningLoop:
         # Phase 3: Ask SIMILAR but different question
         similar_question = "What was the operating margin for Product B in Q3 2023?"
         print(f"\nTesting transfer with: {similar_question}")
-        response, _ = run_agent_with_trajectory(updated_state, similar_question, max_turns=7)
+        response, _ = run_agent_with_trajectory(
+            updated_state, similar_question, max_turns=7, learning_mode=True
+        )
 
         # Validate answer
         assert response.error is None, f"Agent error: {response.error}"

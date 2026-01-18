@@ -183,6 +183,7 @@ def run_learning_loop(
         _, retry_trajectory = run_agent_with_trajectory(
             state_with_pending,
             get_question(original_trajectory),  # Always use original question
+            learning_mode=True,  # Enable helper tools
         )
         phase_footer("retry")
 

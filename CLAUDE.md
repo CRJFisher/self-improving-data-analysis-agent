@@ -1,22 +1,6 @@
 # Guidelines
 
 - Ask for clarification if there is anything you are unsure about.
-- Suggest to the user to update this doc with any key knowledge (e.g. architecture) that need to be kept in mind when working on this project.
-
-## Project structure
-
-```text
-src/
-├── agent/          # Agent framework and orchestration
-├── analysis/       # Data analysis and code generation
-├── execution/      # Sandboxed code execution
-├── errors/         # Error detection and classification
-├── memory/         # Persistent improvement storage
-└── utils/          # Shared utilities
-data/               # CSV data files
-improvements/       # Stored improvements (runtime)
-tasks/              # Task documentation
-```
 
 ## Prompting
 
@@ -25,21 +9,8 @@ tasks/              # Task documentation
 
 ## Environment setup
 
-This project uses `uv` for dependency management.
-
-```bash
-# Install dependencies
-uv sync
-
-# Run the application
-uv run python -m src.main
-
-# Run tests
-uv run pytest
-
-# Add a new dependency
-uv add <package>
-```
+- This project uses `uv` for dependency management and running code. 
+- When running scripts, always expose the environment variables in `.env` to the script.
 
 ## Coding style
 

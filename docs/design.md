@@ -339,28 +339,32 @@ The evaluation framework measures agent effectiveness across two dimensions:
 
 **2. Focused Comparison Results (Learning vs Vanilla)**
 
-| Category         | Vanilla | Learning | Improvement |
-| ---------------- | ------- | -------- | ----------- |
-| Operating Margin | 50%     | 100%     | +100%       |
-| Trick Questions  | 100%    | 67%      | -33%        |
-| Very Hard        | 71%     | 100%     | +40%        |
-| **Overall**      | **71%** | **93%**  | **+30%**    |
+| Category         | Vanilla         | Learning        | Improvement |
+| ---------------- | --------------- | --------------- | ----------- |
+| Operating Margin | 100% (4/4)      | 100% (4/4)      | +0%         |
+| Trick Questions  | 100% (3/3)      | 100% (3/3)      | +0%         |
+| Very Hard        | 86% (6/7)       | 86% (6/7)       | +0%         |
+| **Overall**      | **93% (13/14)** | **93% (13/14)** | **+0%**     |
 
 **Key Findings:**
 
-- **Operating Margin**: Learning agent correctly applies formula (Revenue - COGS - OPEX) / Revenue, while vanilla often uses Gross Margin formula (missing OPEX)
-- **Trick Questions**: Vanilla detects invalid inputs more consistently
-- **Very Hard**: Learning excels on multi-step calculations
+- **Operating Margin**: Both agents now correctly apply the operating margin formula (Revenue - COGS - OPEX) / Revenue
+- **Trick Questions**: Both agents detect invalid inputs consistently (non-existent products, countries, line items)
+- **Very Hard**: One question (Q59: "most consistent quarterly revenue") remains challenging for both agents
+- **Model improvements**: The underlying Claude model now handles these question types well without needing learned helpers
 
-**3. Statistical Confidence**
+**3. Ground Truth Validation**
 
-| Metric                 | Value                     |
-| ---------------------- | ------------------------- |
-| Sample size            | 14 questions per agent    |
-| Fisher's exact p-value | ~0.33                     |
-| Significance           | Not significant at α=0.05 |
+The evaluation framework uses computed ground truth values to validate agent answers:
 
-The 22pp improvement is **directionally strong** but not statistically significant due to sample size constraints. Large evaluation runs are expensive, and we would need to run the evaluation multiple times to get a statistically significant result.
+| Validation Type | Method                                              |
+| --------------- | --------------------------------------------------- |
+| Numeric answers | Within 0.5% tolerance of ground truth               |
+| Identification  | Must correctly name the entity (product, country)   |
+| Comparison      | All expected values must be present                 |
+| Trick questions | Must detect and report invalid inputs               |
+
+Ground truth formulas (F1-F14) are implemented in `ground_truth.py` with 57 question mappings covering all standard question types.
 
 **4. Question Categories**
 
@@ -494,25 +498,42 @@ For high-reuse patterns, learning becomes economically superior because the lear
 
 ### Scaling
 
-[What changes at scale? - to be filled in]
+- **Multi-tenant storage**: Database-backed helpers/knowledge per org (replace JSON files)
+- **Async learning**: Learning loop runs in background, doesn't block query responses
+- **Container pooling**: Pre-warmed containers reduce cold-start latency
+- **Helper management**: Version, prune, and quality-score helpers as library grows
+- **Evaluation diversity**: Test across multiple domains/datasets before deployment
+- **Cost controls**: Token budgets per org, query routing by complexity
 
 ### Security
 
-[Production security needs - to be filled in]
+- **Tenant isolation**: Separate Docker namespaces; user A's helpers never see user B's data
+- **Prompt injection testing**: Adversarial test suite for exfiltration and sandbox bypass attempts
+- **Data leakage prevention**: Helpers isolated per user/org; PII detection in stored content
+- **Auth & transport**: API keys or OAuth, encrypted transport
+- **Audit trail**: Log all code executions and helper modifications
 
 ### Monitoring
 
-[Observability needs - to be filled in]
+- **Failure alerting**: Error rate thresholds with alerts, especially important following deployment
+- **Usage analytics**: Query patterns → identify learning opportunities, inform prompt evolution
+- **Trajectory clustering**: Birds-eye learning agent reviews clusters for cross-cutting insights
+- **Helper effectiveness**: Track usage frequency, identify stale or buggy helpers
+- **Cost visibility**: Tokens and cost per query, learning cost vs reuse savings
 
 ## AI Tool Usage
 
 ### Tools Used
 
-[List of AI tools - to be filled in]
+- **Claude Code** (claude-opus-4-5-20251101) - Primary development tool running within Cursor IDE
+- **Ruff** - Linting via Claude Code hooks
+- **Pyright** - Type checking via Claude Code hooks
 
 ### Human vs Generated
 
-[Attribution of work - to be filled in]
+- **Code**: 100% AI-generated
+- **Planning**: Human-directed via task documents (see `tasks/` folder) and Claude Code plan mode
+- **Review**: All generated code manually reviewed before acceptance
 
 ## Appendix
 

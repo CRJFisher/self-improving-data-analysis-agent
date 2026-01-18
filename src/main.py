@@ -59,7 +59,7 @@ def main() -> None:
         question_preview = question[:50] + "..." if len(question) > 50 else question
         phase_header("User-Interaction Agent", "user_interaction", question_preview)
 
-        response, trajectory = run_agent_with_trajectory(state, question)
+        response, trajectory = run_agent_with_trajectory(state, question, learning_mode=True)
 
         if response.error:
             display_error(response.error)

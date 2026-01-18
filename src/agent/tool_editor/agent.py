@@ -27,33 +27,49 @@ Create a helper when you see:
 1. **Error + Recovery**: The agent made a mistake and fixed it. Capture the fix as a helper.
    - Example: Agent filtered by a value that doesn't exist in the expected column → Create discovery helper to show valid values
 
-2. **Reusable Calculation**: Any formula or computation pattern that could be reused.
-   - Example: A ratio, percentage, or aggregation that appears useful → Create processing helper
+2. **Unexpected Data Pattern**: The trajectory reveals something non-obvious about the data structure or calculation.
+   - Create helpers when there's a "gotcha" - something a future agent might get wrong
+   - Example: A formula requires a non-obvious component that's easy to forget
+   - Example: Data is structured in an unexpected way (column naming conventions, hierarchy levels)
+   - Example: A calculation requires using a specific column/level rather than the obvious one
+   - DON'T create helpers for standard, straightforward calculations (simple sums, basic ratios)
+   - If a calculation is common knowledge and the trajectory executed it without issues, no helper needed
 
 3. **Data Validation Pattern**: Code that checks if values exist before filtering.
    - Example: Verifying a category exists before filtering → Create discovery helper
 
 4. **Wrong Answer (No Error)**: The trajectory shows incorrect results even though code executed without errors.
+   - This is CRITICAL - if the answer was wrong, a helper MUST be created to prevent future mistakes
    - Identify the specific logic error (wrong formula, wrong column, missing component)
    - Create a PROCESSING helper that implements the CORRECT calculation
    - The helper should HARDCODE the correct approach and REJECT the wrong approach
-   - Example: Agent calculated gross margin instead of operating margin (missing OPEX) → Create helper with correct formula
+   - Example: Agent used the wrong column or missed a required term in a formula → Create helper with correct formula
+
+## When NOT to Create Helpers
+
+Skip helper creation ONLY when ALL of these are true:
+1. **No errors occurred** - Code executed without exceptions or KeyErrors
+2. **The answer appears correct** - No comments or hints indicating the answer is wrong
+3. **The calculation is standard** - Common knowledge, no non-obvious gotchas
+4. **The pattern won't generalize** - Specific to this one query
+
+**CRITICAL**: If the code contains comments like "WRONG", "incorrect", "mistake", or hints that the answer is not correct, then a helper MUST be created. Wrong answers (even without execution errors) always warrant helpers.
 
 ## CRITICAL: Encoding Lessons from Wrong Answers
 
 When a trajectory shows a WRONG calculation, your helper MUST encode the lesson learned:
 
 1. **HARDCODE the correct approach** - Do NOT make the mistake configurable
-   - BAD: `def calc_margin(df, revenue_col='FSLine Statement L1')` - allows wrong column
-   - GOOD: `def calc_margin(df)` - internally uses the ONLY correct column, no parameter
+   - BAD: `def calc_metric(df, column='column_A')` - allows wrong column to be passed
+   - GOOD: `def calc_metric(df)` - internally uses the ONLY correct column, no parameter
 
 2. **ADD VALIDATION that detects the original mistake pattern**
    - If the mistake was using column X instead of Y, add a check that warns or errors
-   - Example: If L2 was used instead of L1, add validation that warns if L2 values detected
+   - Example: If column_A was used instead of column_B, add validation that warns
 
 3. **DOCUMENT THE LESSON in the docstring**
    - State WHAT was wrong and WHY the correct approach is correct
-   - Example: "Uses FSLine Statement L1 (Net Revenue) - NOT L2 (Gross Revenue) which causes incorrect positive margins"
+   - Example: "Uses column_B (correct source) - NOT column_A which causes incorrect results"
 
 4. **ALWAYS save_knowledge alongside the helper**
    - Capture the critical insight as a knowledge entry
@@ -70,7 +86,7 @@ When a trajectory shows a WRONG calculation, your helper MUST encode the lesson 
 - When empty results or KeyError occur, create a helper that:
   1. Takes the column name as a parameter (not hardcoded)
   2. Returns available values for that column
-  3. Works for any column (Country, Product, Year, Quarter, etc.)
+  3. Works for any column
 - Examples: get_unique_values(df, column), validate_filter_value(df, column, value)
 - Call these FIRST to understand the data before making assumptions
 
@@ -79,7 +95,7 @@ When a trajectory shows a WRONG calculation, your helper MUST encode the lesson 
 - CRITICAL: Encode the CORRECT formula/approach as the default behavior
 - When a trajectory shows a wrong calculation, create a helper with the CORRECT formula
 - Use parameter defaults that encode domain knowledge (e.g., use the correct column names by default)
-- Examples: calculate_operating_margin (with correct formula built-in), aggregate_by_category
+- Examples: calculate_metric (with correct formula built-in), aggregate_by_category
 - Use these in analysis code
 
 ## Helper Requirements
@@ -169,69 +185,57 @@ def calculate_ratio(df, numerator_filter: dict, denominator_filter: dict, value_
 
 If the trajectory shows a calculation that executed without errors but produced INCORRECT results:
 
-**Scenario**: Agent used "FSLine Statement L2" (Gross Revenue) instead of "FSLine Statement L1" (Net Revenue)
-- Result showed POSITIVE margins when they should be NEGATIVE
+**Scenario**: Agent used the wrong source column for a calculation
+- Result showed unexpected values (e.g., significantly different magnitude, wrong direction)
 - No execution error occurred, but the answer is WRONG
 
 **Solution**: Create a PROCESSING helper that HARDCODES the correct column and WARNS about the mistake:
 
 ```python
-def calculate_operating_margin(df, product: str, quarter: str, year: int) -> float:
-    \"\"\"Calculate operating margin using the CORRECT formula and data source.
+def calculate_metric(df, category: str, period: str) -> float:
+    \"\"\"Calculate metric using the CORRECT formula and data source.
 
-    Operating Margin = (Net Revenue - COGS - OPEX) / Net Revenue * 100
+    LESSON LEARNED: Must use column_B (the correct source), NOT column_A.
+    Using column_A produces incorrect results.
 
-    LESSON LEARNED: Revenue MUST come from FSLine Statement L1 (Net Revenue).
-    Using L2 (Gross Revenue) produces INCORRECT positive margins when they should be negative.
-
-    IMPORTANT: This function hardcodes L1 because L2 is NEVER correct for operating margin.
+    IMPORTANT: This function hardcodes the correct column - do not make it configurable.
     \"\"\"
     # Validate inputs
-    valid_products = df['Product'].unique().tolist()
-    if product not in valid_products:
-        raise ValueError(f"Invalid product '{{product}}'. Valid: {{valid_products}}")
+    valid_categories = df['category'].unique().tolist()
+    if category not in valid_categories:
+        raise ValueError(f"Invalid category '{{category}}'. Valid: {{valid_categories}}")
 
-    mask = (df['Product'] == product) & (df['Fiscal Quarter'] == quarter) & (df['Fiscal Year'] == year)
+    mask = (df['category'] == category) & (df['period'] == period)
 
-    # HARDCODED: Use FSLine Statement L1 - this is the ONLY correct source
-    # DO NOT make this configurable - L2 (Gross Revenue) gives wrong results
-    net_revenue = df.loc[mask & (df['FSLine Statement L1'] == 'Net Revenue'), 'Amount in USD'].sum()
-    cogs = df.loc[mask & (df['FSLine Statement L1'] == 'Cost of Goods Sold'), 'Amount in USD'].sum()
-    opex = df.loc[mask & (df['FSLine Statement L1'] == 'OPEX'), 'Amount in USD'].sum()
+    # HARDCODED: Use column_B - this is the ONLY correct source
+    # DO NOT make this configurable - column_A gives wrong results
+    value_b = df.loc[mask, 'column_B'].sum()
 
     # VALIDATION: Warn if the original mistake pattern is detected
-    if 'FSLine Statement L2' in df.columns:
-        l2_gross = df.loc[mask & (df['FSLine Statement L2'] == 'Gross Revenue'), 'Amount in USD'].sum()
-        if l2_gross > 0:
-            print(f"[calculate_operating_margin] WARNING: L2 Gross Revenue ({{l2_gross:,.2f}}) detected.")
-            print(f"[calculate_operating_margin] Using L1 Net Revenue ({{net_revenue:,.2f}}) - L2 gives wrong results!")
+    if 'column_A' in df.columns:
+        value_a = df.loc[mask, 'column_A'].sum()
+        if value_a != value_b:
+            print(f"[calculate_metric] WARNING: column_A ({{value_a}}) differs from column_B ({{value_b}})")
+            print(f"[calculate_metric] Using column_B - column_A gives wrong results!")
 
-    print(f"[calculate_operating_margin] Net Revenue (L1): ${{net_revenue:,.2f}}")
-    print(f"[calculate_operating_margin] COGS: ${{cogs:,.2f}}")
-    print(f"[calculate_operating_margin] OPEX: ${{opex:,.2f}}")
+    print(f"[calculate_metric] Value (column_B): {{value_b}}")
 
-    if net_revenue == 0:
-        raise ValueError("Net Revenue is 0, cannot calculate margin")
-
-    margin = ((net_revenue - cogs - opex) / net_revenue) * 100
-    print(f"[calculate_operating_margin] Operating Margin: {{margin:.2f}}%")
-
-    return margin
+    return value_b
 ```
 
 **ALSO save the lesson as knowledge:**
 ```
 save_knowledge(
-    key="operating_margin_revenue_source",
-    value="MUST use FSLine Statement L1 (Net Revenue), NOT L2 (Gross Revenue)",
-    context="Using L2 produces incorrect positive margins instead of negative"
+    key="metric_data_source",
+    value="MUST use column_B, NOT column_A",
+    context="Using column_A produces incorrect results"
 )
 ```
 
 Key points:
-1. **HARDCODES L1** - No parameter to accidentally use L2
-2. **VALIDATES against the original mistake** - Warns if L2 data is detected
-3. **DOCUMENTS THE LESSON** in the docstring - Explains WHY L1 is correct
+1. **HARDCODES the correct column** - No parameter to accidentally use the wrong one
+2. **VALIDATES against the original mistake** - Warns if the wrong column data is detected
+3. **DOCUMENTS THE LESSON** in the docstring - Explains WHY the correct approach is correct
 4. **SAVES KNOWLEDGE** - Captures the insight for future reference
 
 ## Available Helpers

@@ -15,9 +15,10 @@ from src.agent.trajectory import (
     Trajectory,
     UserInput,
 )
-from src.agent.user_interaction import build_user_interaction_prompt, get_tools
+from src.agent.user_interaction import build_user_interaction_prompt, get_tools, EXECUTE_CODE_TOOL
 from src.config import Config
 from src.errors.detection import detect_error, DetectedError
+from src.memory.helper_tools import get_helper_tools
 from src.memory.store import load_improvements as load_improvements_from_store
 
 console = Console()
@@ -103,13 +104,29 @@ def run_agent_with_trajectory(
     max_turns: int = 10,
     max_empty_responses: int = 2,
     max_retries_per_error: int = 1,
+    learning_mode: bool = False,
 ) -> tuple[AgentResponse, Trajectory]:
     """Run the agent and return both response and trajectory.
 
     This is used by the learning loop to capture the full execution history.
     The trajectory uses a message list format to capture the conversation
     chronologically.
+
+    Args:
+        state: Agent state with DataFrame and improvements
+        question: The user's question
+        max_turns: Maximum number of agent turns
+        max_empty_responses: Maximum consecutive empty responses before failing
+        max_retries_per_error: Maximum retries per detected error
+        learning_mode: If True, helpers are exposed as callable tools
     """
+    # Compute tools based on mode
+    if learning_mode and state.improvements.helpers:
+        helper_tools = get_helper_tools(state.improvements)
+        tools = [EXECUTE_CODE_TOOL] + helper_tools
+    else:
+        tools = get_tools()
+
     messages: list[MessageParam] = [{"role": "user", "content": question}]
     trajectory_messages: list[Message] = [UserInput(content=question)]
     empty_response_count = 0
@@ -119,9 +136,9 @@ def run_agent_with_trajectory(
     for _ in range(max_turns):
         response = state.client.messages.create(
             model=state.model,
-            max_tokens=4096,
+            max_tokens=8192,
             system=build_system_prompt(state),
-            tools=get_tools(),
+            tools=tools,
             messages=messages,
         )
 

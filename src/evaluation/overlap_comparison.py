@@ -237,7 +237,9 @@ def _run_learning_evaluation(
             state = create_agent(learning_config)
 
             start_time = time.perf_counter()
-            response, trajectory = run_agent_with_trajectory(state, question.text, max_turns=max_turns)
+            response, trajectory = run_agent_with_trajectory(
+                state, question.text, max_turns=max_turns, learning_mode=True
+            )
 
             # Run learning loop
             learning_result = run_learning_loop(state, trajectory)

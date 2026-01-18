@@ -1,5 +1,7 @@
 from src.agent import tool_handlers as handlers
 from src.agent.state import AgentState, ToolResult
+from src.memory.helper_executor import execute_helper_sandboxed
+from src.memory.helper_tools import find_helper_by_name
 
 
 def process_tool_call(
@@ -9,6 +11,19 @@ def process_tool_call(
     tool_input: dict,
 ) -> ToolResult:
     """Route tool call to appropriate handler."""
+    # Check for helper tool calls first (helper names match tool names directly)
+    helper = find_helper_by_name(state.improvements, tool_name)
+    if helper is not None:
+        try:
+            result = execute_helper_sandboxed(helper, tool_input, state.df)
+            return ToolResult(tool_use_id=tool_use_id, content=result)
+        except Exception as e:
+            return ToolResult(
+                tool_use_id=tool_use_id,
+                content=f"Error executing helper {tool_name}: {e!s}",
+                is_error=True,
+            )
+
     handler_map = {
         "execute_code": handlers.handle_execute_code,
         "save_helper": handlers.handle_save_helper,

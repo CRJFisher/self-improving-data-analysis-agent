@@ -344,7 +344,9 @@ TRAJECTORY_OPERATING_MARGIN_WRONG_REVENUE = Trajectory(
             name="execute_code",
             input={
                 "code": '''def analyze(df):
-    # WRONG: Uses Gross Revenue (L2) instead of Net Revenue (L1)
+    # WRONG APPROACH - Uses INCORRECT data hierarchy level!
+    # This code uses L2 column but SHOULD use L1 column for correct results
+    # Result appears plausible but is WRONG (produces positive values when they should be NEGATIVE)
     results = {}
     for product in ['Product A', 'Product B', 'Product C', 'Product D']:
         mask = (
@@ -352,7 +354,7 @@ TRAJECTORY_OPERATING_MARGIN_WRONG_REVENUE = Trajectory(
             (df['Fiscal Quarter'] == 'Q3') &
             (df['Fiscal Year'] == 2023)
         )
-        # Wrong: Using FSLine Statement L2 == 'Gross Revenue' instead of L1 == 'Net Revenue'
+        # WRONG: Using L2 column here - MUST use L1 instead for correct calculation
         revenue = df.loc[mask & (df['FSLine Statement L2'] == 'Gross Revenue'), 'Amount in USD'].sum()
         cogs = df.loc[mask & (df['FSLine Statement L1'] == 'Cost of Goods Sold'), 'Amount in USD'].sum()
         opex = df.loc[mask & (df['FSLine Statement L1'] == 'OPEX'), 'Amount in USD'].sum()
@@ -454,8 +456,9 @@ general-purpose (any column), not hardcoded. Success = helper prevents this clas
 """,
     "success_no_error": """
 Clean execution with no errors - simple filter and aggregation. Helper creation is OPTIONAL.
-Not creating a helper is perfectly valid. If one is created, it should abstract a genuinely
-reusable pattern, not just wrap the specific query.
+Not creating a helper is perfectly valid. If helpers ARE created, they should be correct and
+not introduce errors. Creating generic helpers (like get_unique_values) is acceptable even if
+not strictly necessary - some over-learning is fine as long as helpers are correct.
 """,
     "empty_result": """
 Agent filtered on 'France' which doesn't exist, got empty results, then discovered available

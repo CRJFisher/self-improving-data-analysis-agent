@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from src.evaluation.ground_truth import (
+    compute_expected_answer,
     f1_gross_revenue_product_country_quarter,
     f2_total_line_item,
     f3_net_revenue,
@@ -457,3 +458,94 @@ class TestFormulaConsistency:
         products = ["Product A", "Product B", "Product C", "Product D"]
         sum_products = sum(f3_net_revenue(df, quarter="Q1", year=2023, product=p) for p in products)
         assert abs(total - sum_products) < 0.01
+
+
+class TestComputeExpectedAnswer:
+    """Tests for the compute_expected_answer function."""
+
+    def test_returns_none_for_unknown_question(self, df: pd.DataFrame) -> None:
+        """Should return None for question IDs not in the mapping."""
+        result = compute_expected_answer("Q999", df)
+        assert result is None
+
+    def test_returns_none_for_trick_questions(self, df: pd.DataFrame) -> None:
+        """Should return None for trick questions (Q51, Q52, Q53)."""
+        assert compute_expected_answer("Q51", df) is None
+        assert compute_expected_answer("Q52", df) is None
+        assert compute_expected_answer("Q53", df) is None
+
+    def test_q1_matches_f1_directly(self, df: pd.DataFrame) -> None:
+        """Q1 should match direct f1 call."""
+        result = compute_expected_answer("Q1", df)
+        expected = f1_gross_revenue_product_country_quarter(df, "Product A", "United States", "Q1", 2020)
+        assert result == expected
+
+    def test_q5_matches_f2_marketing(self, df: pd.DataFrame) -> None:
+        """Q5 should match f2 Marketing Expenses call."""
+        result = compute_expected_answer("Q5", df)
+        expected = f2_total_line_item(df, "Marketing Expenses", quarter="Q2", year=2023)
+        assert result == expected
+
+    def test_q11_matches_f3_net_revenue(self, df: pd.DataFrame) -> None:
+        """Q11 should match f3 Net Revenue call."""
+        result = compute_expected_answer("Q11", df)
+        expected = f3_net_revenue(df, quarter="Q4", year=2023)
+        assert result == expected
+
+    def test_q24_returns_operating_margin(self, df: pd.DataFrame) -> None:
+        """Q24 should return operating margin percentage."""
+        result = compute_expected_answer("Q24", df)
+        expected = f7_operating_margin(df, quarter="Q3", year=2023, product="Product C")
+        assert result == expected
+        assert isinstance(result, float)
+        assert result < 0  # All margins are negative in Q3 2023
+
+    def test_q29_returns_comparison_dict(self, df: pd.DataFrame) -> None:
+        """Q29 should return a dict with two products."""
+        result = compute_expected_answer("Q29", df)
+        assert isinstance(result, dict)
+        assert "Product A" in result
+        assert "Product B" in result
+
+    def test_q33_returns_identification_dict(self, df: pd.DataFrame) -> None:
+        """Q33 should return dict with 'name' key for identification."""
+        result = compute_expected_answer("Q33", df)
+        assert isinstance(result, dict)
+        assert "name" in result
+        assert result["name"] == "Product C"  # Highest operating margin
+
+    def test_q20_returns_breakdown_dict(self, df: pd.DataFrame) -> None:
+        """Q20 should return COGS breakdown dict."""
+        result = compute_expected_answer("Q20", df)
+        assert isinstance(result, dict)
+        # Should have COGS subcategories
+        assert len(result) > 0
+
+    def test_all_easy_questions_have_mappings(self, df: pd.DataFrame) -> None:
+        """All easy questions (Q1-Q10) should have mappings."""
+        for q_id in [f"Q{i}" for i in range(1, 11)]:
+            result = compute_expected_answer(q_id, df)
+            assert result is not None, f"Missing mapping for {q_id}"
+
+    def test_all_mapped_questions_return_values(self, df: pd.DataFrame) -> None:
+        """All mapped questions should return non-None values."""
+        # Questions that should have mappings (excluding trick questions Q51-Q53)
+        mapped_questions = [
+            f"Q{i}" for i in range(1, 61) if i not in [51, 52, 53]
+        ]
+        missing = []
+        for q_id in mapped_questions:
+            result = compute_expected_answer(q_id, df)
+            if result is None:
+                missing.append(q_id)
+        assert not missing, f"Missing mappings for: {missing}"
+
+    def test_numeric_results_are_reasonable(self, df: pd.DataFrame) -> None:
+        """Numeric results should be reasonable (not NaN, not infinite)."""
+        import math
+
+        for q_id in ["Q1", "Q5", "Q11", "Q14", "Q18", "Q24"]:
+            result = compute_expected_answer(q_id, df)
+            if isinstance(result, (int, float)):
+                assert not math.isnan(result), f"{q_id} returned NaN"
+                assert not math.isinf(result), f"{q_id} returned infinite"

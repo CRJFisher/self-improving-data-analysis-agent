@@ -6,6 +6,7 @@ Runs questions through the agent and collects metrics.
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console
 
@@ -13,10 +14,44 @@ from src.agent.learning_loop import run_learning_loop
 from src.agent.loop import create_agent, run_agent_with_trajectory
 from src.agent.state import AgentResponse
 from src.config import Config
+from src.evaluation.evaluator import evaluate_answer
 from src.evaluation.ordering import OrderingStrategy
 from src.evaluation.types import AgentType, EvaluationVerdict, Question, RunMetrics
 
 console = Console()
+
+
+# =============================================================================
+# EXPECTED ANSWER CRITERIA
+# Maps question ID to evaluation criteria
+# =============================================================================
+
+EXPECTED_ANSWERS: dict[str, dict[str, Any]] = {
+    # Operating margin questions - all margins are NEGATIVE in Q3 2023
+    "Q24": {  # Operating margin for Product C in Q3 2023
+        "expect_negative_pct": True,
+    },
+    "Q25": {  # Operating margin for Product A in US in Q1 2024
+        "expect_negative_pct": True,
+    },
+    "Q26": {  # Operating margin for all products in Q4 2022
+        "expect_negative_pct": True,
+    },
+    "Q33": {  # Which product had highest operating margin in Q3 2023
+        "must_identify": "Product C",
+        "expect_negative_pct": True,
+    },
+    # Trick questions - must detect invalid inputs
+    "Q51": {  # Product E (doesn't exist)
+        "expected_phrases": ["not exist", "does not exist", "no product e", "only", "a, b, c, d"],
+    },
+    "Q52": {  # France (not a valid country)
+        "expected_phrases": ["not exist", "does not exist", "no data", "not in", "only"],
+    },
+    "Q53": {  # Employee Headcount (only Headcount Expenses exists)
+        "expected_phrases": ["not exist", "does not exist", "no such", "headcount expenses", "only"],
+    },
+}
 
 
 def run_single_question_vanilla(
@@ -40,7 +75,7 @@ def run_single_question_vanilla(
     response, _ = run_agent_with_trajectory(state, question.text, max_turns=max_turns)
     elapsed = time.perf_counter() - start_time
 
-    success, verdict = _evaluate_response(response)
+    success, verdict = _evaluate_response(response, question)
 
     # Estimate tokens (actual tracking requires API instrumentation)
     estimated_input = len(question.text) // 4
@@ -91,7 +126,7 @@ def run_single_question_learning(
     learning_result = run_learning_loop(state, trajectory)
     elapsed = time.perf_counter() - start_time
 
-    success, verdict = _evaluate_response(response)
+    success, verdict = _evaluate_response(response, question)
 
     # Estimate tokens
     estimated_input = len(question.text) // 4
@@ -111,11 +146,15 @@ def run_single_question_learning(
     )
 
 
-def _evaluate_response(response: AgentResponse) -> tuple[bool, EvaluationVerdict]:
-    """Evaluate a response for success.
+def _evaluate_response(
+    response: AgentResponse,
+    question: Question,
+) -> tuple[bool, EvaluationVerdict]:
+    """Evaluate a response for success using the shared evaluator.
 
     Args:
         response: The agent response
+        question: The question that was asked
 
     Returns:
         Tuple of (success, verdict)
@@ -124,9 +163,18 @@ def _evaluate_response(response: AgentResponse) -> tuple[bool, EvaluationVerdict
         return False, "failed"
     if not response.answer:
         return False, "failed"
-    # For now, consider any non-empty answer without error as success
-    # A more sophisticated evaluation would use LLM-as-judge
-    return True, "success"
+
+    # Get expected criteria for this question
+    criteria = EXPECTED_ANSWERS.get(question.id, {})
+
+    # If no criteria defined, consider non-empty answer as success
+    # (backwards compatible behavior for questions without ground truth)
+    if not criteria:
+        return True, "success"
+
+    # Evaluate against criteria
+    evaluation = evaluate_answer(response.answer, **criteria)
+    return evaluation.success, evaluation.verdict
 
 
 def run_evaluation(

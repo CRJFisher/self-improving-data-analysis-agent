@@ -1,6 +1,6 @@
 # Task 06a: Memory Requirements Analysis
 
-**Parent Task:** [06-persistent-memory.md](06-persistent-memory.md)
+**Parent Task:** [06-persistent-memory.md](06-custom-tools-and-memory.md)
 
 **Purpose:** Document the types of memory (helpers, rules, knowledge) the agent needs to successfully answer each E2E test question through Task 6's persistent memory system.
 

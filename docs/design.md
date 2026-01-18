@@ -6,6 +6,8 @@
 
 ## Architecture
 
+This system uses a multi-agent architecture where specialized agents handle distinct responsibilities. The **User-Interaction Agent** answers data questions, the **Tool-Editor Agent** creates reusable helper functions from execution trajectories, and the **Evaluator Agent** validates whether new helpers improve performance. This separation allows each agent to have focused prompts and capabilities optimized for its specific task.
+
 ### System Diagram
 
 ```mermaid
@@ -159,45 +161,334 @@ State is never mutated; new state objects are created when changes occur.
 
 ## Self-Improvement Mechanism
 
+### Design Rationale
+
+The system focuses on **learned custom tools** (not RAG/retrieval) because:
+
+- Tabular data has an **easy-to-read schema** that fits in a prompt
+- Many possible **data analysis computations** (financial calculations, ratios, etc.)
+- **No row-level retrieval needed** - no need to search through rows for specific data
+- Contrast: A large document corpus would need retrieval-focused implementation (GraphRAG, MemGPT)
+
+**Domain Knowledge** is stored separately because:
+
+- Added for **user clarifications** during conversation (e.g., user defines domain-specific terminology)
+- Tabular data typically has a **small number** of these domain definitions
+- Simple JSON loaded entirely at runtime is sufficient
+
+**Future Enhancement:** In production, the agent would write test code to verify data assumptions (e.g., column values having expected signs). Given time constraints, the learning loop currently handles calculation error detection.
+
 ### Trigger Conditions
 
-[When does learning happen? - to be filled in]
+Learning runs **unconditionally after every query** (proactive, not just on errors). The learning loop runs up to **5 iterations** before forcing persistence.
+
+**Patterns that trigger helper creation:**
+
+| Pattern              | Description                       | Example                                     |
+| -------------------- | --------------------------------- | ------------------------------------------- |
+| Error + Recovery     | Agent made mistake and fixed it   | Filtered invalid product → discovery helper |
+| Reusable Calculation | Formula/ratio/aggregation pattern | Operating margin → processing helper        |
+| Wrong Answer         | Logic errors in trajectory        | Incorrect formula → correct helper          |
+| User Feedback        | User corrected the answer         | User clarifies terminology → knowledge      |
 
 ### Improvement Types
 
-[What can be learned? - to be filled in]
+**Two Categories of Helpers:**
+
+| Category   | Purpose                  | When Called     | Examples                                              |
+| ---------- | ------------------------ | --------------- | ----------------------------------------------------- |
+| Discovery  | Expose dataset structure | Before analysis | `get_valid_products()`, `get_l1_l2_mapping()`         |
+| Processing | Reusable calculations    | During analysis | `calculate_operating_margin()`, `filter_by_quarter()` |
+
+**Plus Domain Knowledge:**
+
+- `KnowledgeEntry` for key-value facts (not code)
+- Example: `key="APAC"`, `value="Japan, Australia"`
+
+**Helper Requirements:**
+
+1. **Aggressive parameter validation**: Raise `ValueError` with valid options listed
+2. **Aggressive logging**: `print()` with `[function_name]` prefix for debugging
+3. **Clear docstrings**: Explain when to use, parameters, return type
 
 ### Storage Design
 
-[Where and how stored? - to be filled in]
+**File Structure:**
+
+```text
+improvements/
+├── improvements.json   # Helper functions
+└── knowledge.json      # Domain facts
+```
+
+**Helper Schema:**
+
+```python
+@dataclass(frozen=True)
+class Helper:
+    name: str           # Function identifier (snake_case)
+    category: str       # "discovery" | "processing"
+    code: str           # Executable Python function
+    description: str    # One-line for prompt
+    triggered_by: str   # Audit trail (what situation triggered learning)
+    created_at: str     # Timestamp
+```
+
+**Key Design Decisions:**
+
+| Decision                       | Rationale                                                           |
+| ------------------------------ | ------------------------------------------------------------------- |
+| JSON format (not Python files) | Easier inspection, simpler debugging                                |
+| Overwriting semantics          | Same-name helpers replaced (not duplicated) - iterative improvement |
+| Two-stage validation           | `PendingHelper` → test → `PERSIST_AND_STOP` → disk                  |
 
 ### Retrieval & Application
 
-[How used in new sessions? - to be filled in]
+**At Session Start:**
+
+1. `load_improvements()` reads from disk
+2. All helpers injected into `AgentState`
+3. Knowledge entries loaded separately
+
+**At Query Time:**
+
+1. `format_helpers_for_prompt()` lists helpers by category in system prompt
+2. Discovery helpers listed first ("call before writing analysis code")
+3. Processing helpers listed second ("use during analysis")
+4. `exec_helpers()` makes helpers callable in execution namespace
+
+**Prompt Injection Format:**
+
+```text
+AVAILABLE HELPERS:
+
+[Discovery]
+- get_valid_products(df): List all valid product names
+- get_l1_l2_mapping(df): Show L1→L2 financial hierarchy
+
+[Processing]
+- calculate_operating_margin(df, product, quarter, year): Calculate operating margin
+
+KNOWN FACTS:
+- APAC: Japan, Australia
+```
+
+**Strategy:** Load-all (no semantic search). Scalable at demo scale with tens of helpers.
 
 ## Code Execution
 
 ### Chosen Approach
 
-[What and why - to be filled in]
+Docker container-based sandboxing was selected for executing LLM-generated code. Each code execution runs in an isolated container (`ageemo-sandbox:latest`) with the user's code and data mounted as files. The container executes the code and returns results via JSON serialization.
+
+**Alternatives Considered:**
+
+- **In-process `exec()`** - Rejected: no isolation, same process memory space
+- **RestrictedPython** - Rejected: AST-based restrictions can be bypassed, no resource limits or network isolation, insufficient for production-grade security
+- **Subprocess isolation** - Rejected: weaker isolation than containers, OS-dependent resource limits
+
+**Why Docker:**
+
+- **Strong isolation**: OS-level process isolation that cannot be bypassed from within the container
+- **Resource control**: Built-in memory, CPU, and filesystem limits enforced by the kernel
+- **Network isolation**: Trivially disabled at container level, preventing data exfiltration
+- **Reproducibility**: Consistent execution environment regardless of host system
+- **Production-grade**: Meets the security requirements for executing untrusted LLM-generated code
 
 ### Safety Measures
 
-[Sandboxing details - to be filled in]
+| Category      | Measure                 | Configuration                      |
+| ------------- | ----------------------- | ---------------------------------- |
+| Isolation     | Container per execution | Full process isolation             |
+| Privilege     | Non-root user           | `user="nobody"`                    |
+| Capabilities  | All dropped             | `cap_drop=["ALL"]`                 |
+| Filesystem    | Read-only root          | `read_only=True`                   |
+| Network       | Disabled                | `network_disabled=True`            |
+| Memory        | Hard limit              | `mem_limit="128m"`                 |
+| CPU           | Quota limited           | `cpu_quota=50000` (~50% core)      |
+| Temp storage  | Size limited            | `/tmp`: 32 MB                      |
+| Timeout       | Execution timeout       | 30 seconds (configurable)          |
+| Libraries     | Allowlist only          | pandas, numpy, pyarrow             |
+| Serialization | Safe formats            | Parquet for data, JSON for results |
 
 ### Tradeoffs
 
-[Pros/cons of choice - to be filled in]
+| Aspect           | Docker Sandboxing     | RestrictedPython     | In-Process exec() | Subprocess   |
+| ---------------- | --------------------- | -------------------- | ----------------- | ------------ |
+| Security         | Strong (OS isolation) | Moderate (AST-level) | Weak (same proc)  | Moderate     |
+| Latency          | Higher (~100-500ms)   | Low                  | Lowest            | Medium       |
+| Debugging        | Harder                | Medium               | Easiest           | Medium       |
+| Dependencies     | Requires Docker       | RestrictedPython pkg | None              | None         |
+| Resource limits  | Built-in, robust      | None built-in        | Difficult         | OS-dependent |
+| Setup complexity | Higher                | Low                  | Lowest            | Medium       |
+| Production-grade | Yes                   | No (bypassable)      | No                | Partial      |
+
+**Why this tradeoff is acceptable**: For a data analysis agent executing LLM-generated code on user data, production-grade security is non-negotiable. Docker provides OS-level isolation that cannot be bypassed from within the container, along with built-in resource controls and network isolation. The latency overhead is acceptable given these security requirements.
 
 ## Evaluation
 
 ### Effectiveness Measurement
 
-[How do you know it works? - to be filled in]
+The evaluation framework measures agent effectiveness across two dimensions:
+
+**1. Accuracy Metrics**
+
+- Success rate on correct answer identification
+- Question type breakdown (easy/medium/hard/trick)
+- Formula-specific success (operating margin is key differentiator)
+
+**2. Focused Comparison Results (Learning vs Vanilla)**
+
+| Category         | Vanilla | Learning | Improvement |
+| ---------------- | ------- | -------- | ----------- |
+| Operating Margin | 50%     | 100%     | +100%       |
+| Trick Questions  | 100%    | 67%      | -33%        |
+| Very Hard        | 71%     | 100%     | +40%        |
+| **Overall**      | **71%** | **93%**  | **+30%**    |
+
+**Key Findings:**
+
+- **Operating Margin**: Learning agent correctly applies formula (Revenue - COGS - OPEX) / Revenue, while vanilla often uses Gross Margin formula (missing OPEX)
+- **Trick Questions**: Vanilla detects invalid inputs more consistently
+- **Very Hard**: Learning excels on multi-step calculations
+
+**3. Statistical Confidence**
+
+| Metric                 | Value                     |
+| ---------------------- | ------------------------- |
+| Sample size            | 14 questions per agent    |
+| Fisher's exact p-value | ~0.33                     |
+| Significance           | Not significant at α=0.05 |
+
+The 22pp improvement is **directionally strong** but not statistically significant due to sample size constraints. Large evaluation runs are expensive, and we would need to run the evaluation multiple times to get a statistically significant result.
+
+**4. Question Categories**
+
+| Difficulty | Schema Pieces | Formula Types | Example                      |
+| ---------- | ------------- | ------------- | ---------------------------- |
+| Easy       | 1-2           | F1-F2         | Single lookup                |
+| Medium     | 3-5           | F3-F6         | Multi-step aggregation       |
+| Hard       | 5+            | F7-F11        | Operating margin calculation |
+| Very Hard  | 5+            | F12-F14       | Multi-year comparisons       |
+| Trick      | N/A           | N/A           | Invalid inputs               |
 
 ### Quality Control
 
-[Preventing bad improvements - to be filled in]
+**1. Helper Validation Pipeline**
+
+```text
+PendingHelper (in-memory)
+    → Agent re-run with helper injected
+    → Evaluator compares before/after trajectory
+    → Only PERSIST_AND_STOP → disk persistence
+```
+
+**2. Answer Validation Rules**
+
+| Question Type    | Validation                                 |
+| ---------------- | ------------------------------------------ |
+| Numeric          | Within 0.5% tolerance                      |
+| Operating Margin | Must be negative (OPEX included)           |
+| Comparison       | Must identify THE answer, not just mention |
+| Trick            | Must contain detection phrase              |
+
+**3. Error Detection**
+
+- Empty results detection
+- Execution error detection
+- Reflection injection on error for retry
+- Parameter validation in helpers
+
+**4. Iteration Controls**
+
+- Learning loop: max 5 iterations per trajectory
+- Early termination if no changes detected
+- Feedback loop from evaluator to tool-editor
+
+## Future Architecture
+
+> **Status: Planned but deferred due to time constraints**
+>
+> See [07c-evaluation-strategy.md](../tasks/07c-evaluation-strategy.md) for detailed rationale and implementation roadmap.
+
+### Self-Validation in User-Interaction Agent
+
+The user-interaction agent should validate its own answers before returning them. This includes sanity checks (sign verification, range checks, data existence verification) and exploratory debugging when results seem unexpected.
+
+**Impact on learning economics**: With self-validation, the vanilla agent's accuracy increases while its token usage also increases. Learning then becomes an **efficiency booster** (avoiding repeated validation) rather than an **accuracy improver**.
+
+### Demand-Driven Learning Triggers
+
+Replace always-on learning with demand-driven learning based on trajectory signals:
+
+| Trigger                  | When Set                                        | Learning Action                              |
+| ------------------------ | ----------------------------------------------- | -------------------------------------------- |
+| `contained_insight=True` | Self-validation discovered something unexpected | Extract insight as validation rule or helper |
+| `user_corrected=True`    | User provided clarification/correction          | Encode correction as domain knowledge        |
+| Both flags false         | Routine processing                              | No learning needed                           |
+
+This reduces learning overhead while capturing valuable knowledge when it matters.
+
+### Tool-Editor Self-Validation
+
+The tool-editor agent should validate its generated helper functions before proposing them to the evaluator:
+
+1. Generate test cases for the helper function
+2. Execute tests in the sandbox
+3. Verify expected behavior before proposing
+
+This prevents buggy helpers from entering the evaluation cycle, reducing wasted iterations.
+
+### Composite Custom Functions
+
+Currently, custom helpers are standalone. A natural evolution allows helpers to call each other, building layered abstractions:
+
+```python
+# Level 1: Atomic helpers
+def get_net_revenue(df, product, country, quarter): ...
+def get_total_cogs(df, product, country, quarter): ...
+def get_total_opex(df, product, country, quarter): ...
+
+# Level 2: Composite helpers (call Level 1)
+def get_operating_income(df, product, country, quarter):
+    revenue = get_net_revenue(df, product, country, quarter)
+    cogs = get_total_cogs(df, product, country, quarter)
+    opex = get_total_opex(df, product, country, quarter)
+    return revenue - cogs - opex
+
+# Level 3: Higher-order composites
+def get_operating_margin(df, product, country, quarter):
+    income = get_operating_income(df, product, country, quarter)
+    revenue = get_net_revenue(df, product, country, quarter)
+    return income / revenue if revenue != 0 else 0
+```
+
+**Benefits:**
+
+- Reduces code duplication in generated scripts
+- Makes complex calculations tractable (compose function calls vs. write 50+ line scripts)
+- User-interaction agent gains power: can write code that *calls* existing custom functions built in earlier queries
+- Vanilla agent must write everything inline; learning agent composes pre-validated building blocks
+
+### Usage Analytics & Routing
+
+In production with usage analytics, route questions based on reuse potential:
+
+| Question Pattern       | Frequency | Routing Decision                     |
+| ---------------------- | --------- | ------------------------------------ |
+| High-frequency pattern | 30+/day   | Learning agent (amortized cost)      |
+| One-off question       | ~1/day    | Vanilla agent (no learning overhead) |
+
+**Economic model:**
+
+```text
+Learning Cost = Initial_Learning_Cost + (N * Reuse_Cost)
+Vanilla Cost  = N * (Generation_Cost + Validation_Cost)
+
+Breakeven at: N = Initial_Learning_Cost / (Validation_Cost - Reuse_Cost)
+```
+
+For high-reuse patterns, learning becomes economically superior because the learning cost is paid once while reuse cost is much lower than repeated validation.
 
 ## Production Considerations
 

@@ -8,7 +8,6 @@ allowing the agent to learn and improve as it progresses.
 """
 
 import os
-import re
 from dataclasses import dataclass
 
 import pytest
@@ -16,6 +15,11 @@ import pytest
 from src.agent.loop import create_agent, run_agent_with_trajectory
 from src.agent.state import AgentResponse
 from src.config import Config
+from src.evaluation.evaluator import (
+    check_answer_identifies,
+    extract_numbers,
+    extract_percentage_with_sign,
+)
 
 
 pytestmark = [
@@ -115,81 +119,6 @@ SAMPLE_QUESTIONS = [
         expected_error_phrases=["not in dataset", "does not exist", "no such", "headcount expenses"],
     ),
 ]
-
-
-def extract_numbers(text: str) -> list[float]:
-    """Extract all numeric values from text, handling currency formatting."""
-    # Match numbers with optional currency symbols, commas, and decimals
-    pattern = r"[\$€£]?\s*-?[\d,]+\.?\d*"
-    matches = re.findall(pattern, text)
-    numbers = []
-    for match in matches:
-        # Remove currency symbols, spaces, and commas
-        cleaned = re.sub(r"[\$€£,\s]", "", match)
-        if cleaned and cleaned not in ("", "-", "."):
-            try:
-                numbers.append(float(cleaned))
-            except ValueError:
-                pass
-    return numbers
-
-
-def extract_percentage_with_sign(text: str) -> list[float]:
-    """Extract percentage values with their sign (positive or negative)."""
-    # Match percentages like "28.72%", "-22.19%", "- 22.19%"
-    pattern = r"-?\s*\d+\.?\d*\s*%"
-    matches = re.findall(pattern, text)
-    percentages = []
-    for match in matches:
-        cleaned = match.replace("%", "").replace(" ", "")
-        try:
-            percentages.append(float(cleaned))
-        except ValueError:
-            pass
-    return percentages
-
-
-def check_answer_identifies(answer: str, target: str) -> bool:
-    """Check if answer identifies target as THE answer, not just mentions it.
-
-    Looks for patterns like:
-    - "Product C had the highest"
-    - "The highest ... was Product C"
-    - "**Product C**" (highlighted as the answer)
-    - Answer starting with "Product C"
-    """
-    answer_lower = answer.lower()
-    target_lower = target.lower()
-
-    # Pattern 1: Target followed by identifying phrases
-    identifying_after = ["had the highest", "has the highest", "is the highest", "was the highest"]
-    for phrase in identifying_after:
-        if f"{target_lower} {phrase}" in answer_lower:
-            return True
-
-    # Pattern 2: Identifying phrases followed by target
-    identifying_before = ["highest margin", "highest operating margin", "the highest is", "the highest was"]
-    for phrase in identifying_before:
-        # Check if the identifying phrase appears near the target
-        idx = answer_lower.find(phrase)
-        if idx != -1:
-            # Look for target within 50 chars after the phrase
-            context = answer_lower[idx : idx + len(phrase) + 50]
-            if target_lower in context:
-                return True
-
-    # Pattern 3: Target is highlighted with ** (markdown bold) at start or prominently
-    if f"**{target_lower}**" in answer_lower:
-        # Check it's near the start or identified as THE answer
-        bold_idx = answer_lower.find(f"**{target_lower}**")
-        if bold_idx < 20:  # Near the start
-            return True
-        # Check if it's the first product mentioned in bold
-        first_bold = answer_lower.find("**product")
-        if first_bold == bold_idx:
-            return True
-
-    return False
 
 
 def validate_response(

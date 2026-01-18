@@ -141,3 +141,86 @@ class ComparisonStats:
 
     # Effect size for success rate
     success_odds_ratio: float
+
+
+@dataclass(frozen=True)
+class PerQuestionMetrics:
+    """Detailed metrics for a single question at a specific position in the sequence.
+
+    Captures per-question data for learning curve analysis.
+    """
+
+    position: int  # 1-indexed position in the sequence
+    question_id: str
+    agent_type: AgentType
+
+    # Outcome
+    success: bool
+    elapsed_seconds: float
+    total_tokens: int
+
+    # Learning-specific
+    helpers_created: int  # New helpers created on this question
+    cumulative_helpers: int  # Total helpers available at this point
+
+
+@dataclass(frozen=True)
+class EconomicMetrics:
+    """Economic analysis metrics for a scenario.
+
+    Computes cost-efficiency measures for comparing agents.
+    """
+
+    total_tokens: int
+    correct_answers: int
+    total_questions: int
+    total_time_seconds: float
+
+    # Learning-specific
+    helpers_created: int
+    helper_reuse_count: int  # Questions where existing helper was used
+
+    @property
+    def success_rate(self) -> float:
+        """Success rate as a fraction."""
+        return self.correct_answers / self.total_questions if self.total_questions > 0 else 0
+
+    @property
+    def tokens_per_correct(self) -> float:
+        """Tokens used per correct answer (lower is better)."""
+        return self.total_tokens / self.correct_answers if self.correct_answers > 0 else float("inf")
+
+    @property
+    def helper_reuse_rate(self) -> float:
+        """Fraction of questions that benefited from existing helpers."""
+        # Reuse rate = questions that could use a helper / total after first helper created
+        if self.helpers_created == 0:
+            return 0.0
+        # After first helper, remaining questions could potentially reuse
+        potential_reuse_questions = self.total_questions - 1  # All but first
+        return self.helper_reuse_count / potential_reuse_questions if potential_reuse_questions > 0 else 0
+
+
+@dataclass(frozen=True)
+class OverlapScenarioResult:
+    """Results from running a single overlap scenario.
+
+    Contains per-question metrics and aggregated economics for both agents.
+    """
+
+    scenario_name: str  # "high_overlap" or "low_overlap"
+    question_count: int
+    question_ids: tuple[str, ...]
+
+    # Per-question metrics for learning curve analysis
+    learning_per_question: tuple[PerQuestionMetrics, ...]
+    vanilla_per_question: tuple[PerQuestionMetrics, ...]
+
+    # Aggregated economics
+    learning_economics: EconomicMetrics
+    vanilla_economics: EconomicMetrics
+
+    @property
+    def learning_wins_economically(self) -> bool:
+        """True if learning agent has lower tokens per correct answer."""
+        return self.learning_economics.tokens_per_correct < self.vanilla_economics.tokens_per_correct

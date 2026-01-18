@@ -21,7 +21,8 @@
       "Bash(docker context:*)",
       "Bash(uvx ruff check:*)",
       "Bash(npx pyright:*)",
-      "Bash(head:*)"
+      "Bash(head:*)",
+      "Bash(wc:*)"
     ]
   },
   "hooks": {

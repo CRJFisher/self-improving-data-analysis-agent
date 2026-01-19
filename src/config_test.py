@@ -7,14 +7,12 @@ def test_config_has_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     # Isolate from .env file by clearing all config-related env vars
     monkeypatch.delenv("CLAUDE_MODEL", raising=False)
     monkeypatch.delenv("DATA_PATH", raising=False)
-    monkeypatch.delenv("IMPROVEMENTS_PATH", raising=False)
     monkeypatch.delenv("LOG_LEVEL", raising=False)
 
     config = Config(_env_file=None)  # pyright: ignore[reportCallIssue]
 
-    assert config.claude_model == "claude-sonnet-4-5"
+    assert config.claude_model == "claude-haiku-4-5"
     assert config.data_path == "data/FUN_company_pl_actuals_dataset.csv"
-    assert config.improvements_path == "improvements/"
     assert config.log_level == "INFO"
 
 

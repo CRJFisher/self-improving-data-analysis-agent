@@ -26,7 +26,9 @@
       "Bash(docker run:*)",
       "Bash(grep:*)",
       "Bash(set -a)",
-      "Bash(set +a)"
+      "Bash(set +a)",
+      "Bash(LOG_LEVEL=DEBUG python:*)",
+      "Bash(LOG_LEVEL=DEBUG uv run pytest:*)"
     ]
   },
   "hooks": {

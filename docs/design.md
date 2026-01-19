@@ -2,11 +2,22 @@
 
 ## Executive Summary
 
-[Brief overview of the solution - to be filled in]
+This project implements a **self-improving data analysis agent** that answers questions about tabular data while learning from its mistakes. The agent executes LLM-generated Python code in a secure Docker sandbox and progressively builds a library of reusable helper functions to improve its performance over time.
+
+**Core Architecture**: A multi-agent system where the **User-Interaction Agent** answers data questions, the **Tool-Editor Agent** extracts reusable helpers from execution trajectories, and the **Evaluator Agent** validates improvements before persisting them. This separation enables focused prompts and two-stage validation that prevents buggy helpers from polluting the library.
+
+**Key Capabilities**:
+
+- Answers natural language questions by generating and executing Python analysis code
+- Learns from errors, user corrections, and complex calculations to create reusable helper functions
+- Persists learned helpers across sessions, improving accuracy and efficiency over time
+- Executes all code in a hardened Docker sandbox with full process isolation, no network access, and strict resource limits
+
+**Evaluation Results**: Testing against a ground-truth question set showed both vanilla and learning agents achieving 93% accuracy on focused evaluation questions (operating margin calculations, trick questions, and very hard multi-formula problems). The underlying Claude model handles these question types well, with the learning mechanism providing infrastructure for capturing domain knowledge and complex calculation patterns.
+
+**Future Additions**: The [Future Architecture](#future-architecture) section documents significant architectural improvements identified during evaluation but deferred due to time constraints. Key insights emerged when initial evaluation showed both agents achieving 100% on questions that were too easy—revealing that learning's value proposition shifts when vanilla succeeds. The proposed enhancements include self-validation in the vanilla agent (making learning an efficiency booster rather than accuracy improver), demand-driven learning triggers based on trajectory signals, and composite helper functions that build layered abstractions. See [07c-evaluation-strategy.md](../tasks/07c-evaluation-strategy.md) for the detailed rationale and implementation roadmap.
 
 ## Architecture
-
-This system uses a multi-agent architecture where specialized agents handle distinct responsibilities. The **User-Interaction Agent** answers data questions, the **Tool-Editor Agent** creates reusable helper functions from execution trajectories, and the **Evaluator Agent** validates whether new helpers improve performance. This separation allows each agent to have focused prompts and capabilities optimized for its specific task.
 
 ### System Diagram
 
@@ -337,21 +348,22 @@ The evaluation framework measures agent effectiveness across two dimensions:
 - Question type breakdown (easy/medium/hard/trick)
 - Formula-specific success (operating margin is key differentiator)
 
-**2. Focused Comparison Results (Learning vs Vanilla)**
+**2. Comparison Results (Learning vs Vanilla)**
 
-| Category         | Vanilla         | Learning        | Improvement |
-| ---------------- | --------------- | --------------- | ----------- |
-| Operating Margin | 100% (4/4)      | 100% (4/4)      | +0%         |
-| Trick Questions  | 100% (3/3)      | 100% (3/3)      | +0%         |
-| Very Hard        | 86% (6/7)       | 86% (6/7)       | +0%         |
-| **Overall**      | **93% (13/14)** | **93% (13/14)** | **+0%**     |
+| Metric              | Vanilla    | Learning   | Difference          |
+| ------------------- | ---------- | ---------- | ------------------- |
+| Success Rate        | 93.3%      | 96.7%      | +3.3%               |
+| Time per Question   | 6.44s      | 18.59s     | +12.15s (+188.5%)   |
+| Token Usage         | 97         | 102        | +5 (+5.0%)          |
+
+*Results from 30-question evaluation run. The success rate difference is not statistically significant (p=1.0) at this sample size. More examples would be needed to demonstrate the learning effect more clearly.*
 
 **Key Findings:**
 
-- **Operating Margin**: Both agents now correctly apply the operating margin formula (Revenue - COGS - OPEX) / Revenue
-- **Trick Questions**: Both agents detect invalid inputs consistently (non-existent products, countries, line items)
-- **Very Hard**: One question (Q59: "most consistent quarterly revenue") remains challenging for both agents
-- **Model improvements**: The underlying Claude model now handles these question types well without needing learned helpers
+- **Learning agent slightly outperforms vanilla** - The learning agent (96.7%) has a marginal edge over vanilla (93.3%), though more runs are needed for statistical significance
+- **Learning overhead is substantial** - The learning loop adds ~12s per question due to tool-editor iterations
+- **Token usage is comparable** - Both agents use similar tokens for analysis, with learning overhead happening in the loop
+- **Vanilla baseline is strong** - The underlying Claude model handles most question types well without learned helpers
 
 **3. Ground Truth Validation**
 
@@ -539,8 +551,122 @@ For high-reuse patterns, learning becomes economically superior because the lear
 
 ### Example Improvements
 
-[Sample stored improvements - to be filled in]
+#### Operating Margin Formula Correction
+
+This example demonstrates how the learning loop fixes a common calculation error and prevents it from recurring.
+
+**The Failure:**
+
+The user asks: *"Which product had the highest operating margin in Q3 2023?"*
+
+The non-learning agent produces this incorrect code:
+
+```python
+def analyze(df):
+    # WRONG: This is Gross Margin, not Operating Margin (missing OPEX)
+    results = {}
+    for product in ['Product A', 'Product B', 'Product C', 'Product D']:
+        mask = (
+            (df['Product'] == product) &
+            (df['Fiscal Quarter'] == 'Q3') &
+            (df['Fiscal Year'] == 2023)
+        )
+        revenue = df.loc[mask & (df['FSLine Statement L1'] == 'Net Revenue'), 'Amount in USD'].sum()
+        cogs = df.loc[mask & (df['FSLine Statement L1'] == 'Cost of Goods Sold'), 'Amount in USD'].sum()
+        # Missing OPEX! This calculates Gross Margin, not Operating Margin
+        margin = ((revenue - cogs) / revenue) * 100
+        results[product] = margin
+
+    best = max(results, key=results.get)
+    return f'{best} had the highest operating margin at {results[best]:.2f}%'
+```
+
+**Result:** Agent reports "Product B with +28.72% margin" — but all products actually have **negative** operating margins in Q3 2023. Product C has the highest (least negative) at -22.19%.
+
+**Learning Loop Response:**
+
+The Tool-Editor Agent analyzes the trajectory and creates a helper function:
+
+```python
+def calculate_operating_margin(df, product: str, fiscal_quarter: str, fiscal_year: int) -> float:
+    """Calculate operating margin for a product in a given period.
+
+    LESSON LEARNED: Operating Margin requires THREE components, NOT two:
+    - Must INCLUDE: Net Revenue, COGS, and OPEX
+    - Common mistake: Using only Net Revenue - COGS (Gross Margin), missing OPEX
+    - Operating Margin = (Net Revenue - COGS - OPEX) / Net Revenue
+
+    Args:
+        df: The financial dataset
+        product: Product name ('Product A', 'Product B', 'Product C', 'Product D')
+        fiscal_quarter: Quarter ('Q1', 'Q2', 'Q3', 'Q4')
+        fiscal_year: Year (2020-2024)
+
+    Returns:
+        Operating margin as a percentage (can be negative)
+
+    Raises:
+        ValueError: If product, quarter, or year is invalid
+    """
+    # Parameter validation
+    valid_products = df['Product'].unique().tolist()
+    if product not in valid_products:
+        raise ValueError(f"Invalid product '{product}'. Valid: {valid_products}")
+
+    mask = (
+        (df['Product'] == product) &
+        (df['Fiscal Quarter'] == fiscal_quarter) &
+        (df['Fiscal Year'] == fiscal_year)
+    )
+
+    # Get all THREE components
+    net_revenue = df.loc[mask & (df['FSLine Statement L1'] == 'Net Revenue'), 'Amount in USD'].sum()
+    cogs = df.loc[mask & (df['FSLine Statement L1'] == 'Cost of Goods Sold'), 'Amount in USD'].sum()
+    opex = df.loc[mask & (df['FSLine Statement L1'] == 'OPEX'), 'Amount in USD'].sum()
+
+    if net_revenue == 0:
+        raise ValueError(f"No revenue data for {product} in {fiscal_quarter} {fiscal_year}")
+
+    margin = ((net_revenue - cogs - opex) / net_revenue) * 100
+
+    print(f"[calculate_operating_margin] {product} {fiscal_quarter} {fiscal_year}:")
+    print(f"  Net Revenue: ${net_revenue:,.2f}")
+    print(f"  COGS: ${cogs:,.2f}")
+    print(f"  OPEX: ${opex:,.2f}")
+    print(f"  Operating Margin: {margin:.2f}%")
+
+    return margin
+```
+
+**Stored as:**
+
+```json
+{
+  "name": "calculate_operating_margin",
+  "category": "processing",
+  "description": "Calculate operating margin = (Net Revenue - COGS - OPEX) / Net Revenue",
+  "triggered_by": "Wrong answer: agent used Gross Margin formula (missing OPEX)",
+  "created_at": "2025-01-19T..."
+}
+```
+
+**Knowledge Transfer Verified:**
+
+After learning, a similar question *"What was the operating margin for Product B in Q3 2023?"* correctly returns a **negative** percentage, demonstrating that:
+
+1. The helper encodes the correct formula
+2. The docstring explains the common mistake (educational for the LLM)
+3. Parameter validation prevents silent failures
+4. Logging aids debugging and transparency
 
 ### API Reference
 
-[Key interfaces - to be filled in]
+#### Running the Agent
+
+Load environment variables and start the interactive REPL:
+
+```bash
+set -a && source .env && set +a && uv run python -m src.main
+```
+
+See [README.md](../README.md) for full setup instructions and environment variable reference.

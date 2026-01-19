@@ -10,7 +10,7 @@
 ## Environment setup
 
 - This project uses `uv` for dependency management and running code. 
-- When running scripts, always expose the environment variables in `.env` to the script.
+- When running scripts, always expose the environment variables in `.env` to the script e.g. `set -a && source .env && set +a && ...`
 
 ## Coding style
 

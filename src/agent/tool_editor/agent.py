@@ -5,6 +5,8 @@ to improve future agent performance. It runs after each user query to capture
 learnings.
 """
 
+import pandas as pd
+
 from src.agent.trajectory import (
     AgentOutput,
     ToolCall,
@@ -14,6 +16,7 @@ from src.agent.trajectory import (
     had_error,
     had_recovery,
 )
+from src.analysis.schema import extract_schema, format_schema_for_prompt
 from src.memory.store import Improvements, format_helpers_for_prompt
 
 TOOL_EDITOR_SYSTEM_PROMPT = """You are a Tool Editor agent that improves data analysis by creating reusable helper functions.
@@ -242,6 +245,8 @@ Key points:
 
 {existing_helpers}
 
+{schema}
+
 ## Trajectory to Review (chronological)
 
 {trajectory}
@@ -249,6 +254,10 @@ Key points:
 **Summary:**
 - Had Error: {had_error}
 - Had Recovery: {had_recovery}
+- Has Wrong Answer Hints: {has_wrong_answer_hints}
+
+**IMPORTANT**: If "Has Wrong Answer Hints" is True, the code contains comments indicating the answer is WRONG.
+A helper MUST be created to prevent this mistake in the future, even if no execution error occurred.
 
 ## User Feedback Guidance
 
@@ -285,6 +294,26 @@ def _truncate(text: str, max_len: int = 300) -> str:
     return text[:max_len] + "..."
 
 
+# Keywords that indicate a wrong answer in code comments
+WRONG_ANSWER_KEYWORDS = ["WRONG", "incorrect", "mistake", "ERROR:", "BUG:", "INCORRECT"]
+
+
+def has_wrong_answer_hints(trajectory: Trajectory) -> bool:
+    """Check if the trajectory code contains hints of a wrong answer.
+
+    Looks for keywords like WRONG, incorrect, mistake in code comments.
+    This helps detect semantic errors even when code executes without errors.
+    """
+    for msg in trajectory.messages:
+        if isinstance(msg, ToolCall) and isinstance(msg.input, dict):
+            code = msg.input.get("code", "")
+            code_upper = code.upper()
+            for keyword in WRONG_ANSWER_KEYWORDS:
+                if keyword.upper() in code_upper:
+                    return True
+    return False
+
+
 def format_trajectory_chronologically(trajectory: Trajectory) -> str:
     """Format trajectory messages in chronological order."""
     lines: list[str] = []
@@ -311,13 +340,16 @@ def format_trajectory_chronologically(trajectory: Trajectory) -> str:
 
 
 def build_tool_editor_prompt(
-    trajectory: Trajectory, improvements: Improvements
+    trajectory: Trajectory,
+    improvements: Improvements,
+    df: pd.DataFrame | None = None,
 ) -> str:
     """Build the system prompt for the Tool-Editor Agent.
 
     Args:
         trajectory: The trajectory to analyze for learning opportunities
         improvements: Current improvements to show existing helpers
+        df: Optional dataframe to extract schema context from
 
     Returns:
         Complete system prompt for the Tool-Editor agent
@@ -325,6 +357,12 @@ def build_tool_editor_prompt(
     existing_helpers = format_helpers_for_prompt(improvements)
     if not existing_helpers:
         existing_helpers = "(No helpers created yet)"
+
+    # Format schema if dataframe provided
+    schema_section = ""
+    if df is not None:
+        schema = extract_schema(df)
+        schema_section = format_schema_for_prompt(schema)
 
     # Format trajectory chronologically
     trajectory_str = format_trajectory_chronologically(trajectory)
@@ -334,10 +372,13 @@ def build_tool_editor_prompt(
     # Summary info
     error_flag = had_error(trajectory)
     recovery_flag = had_recovery(trajectory)
+    wrong_answer_flag = has_wrong_answer_hints(trajectory)
 
     return TOOL_EDITOR_SYSTEM_PROMPT.format(
         existing_helpers=existing_helpers,
+        schema=schema_section,
         trajectory=trajectory_str,
         had_error=error_flag,
         had_recovery=recovery_flag,
+        has_wrong_answer_hints=wrong_answer_flag,
     )

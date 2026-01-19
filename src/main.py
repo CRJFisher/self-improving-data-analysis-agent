@@ -2,7 +2,7 @@ from rich.console import Console
 from rich.prompt import Prompt
 
 from src.agent.learning_loop import run_learning_loop
-from src.agent.loop import create_agent, reload_agent_state, run_agent_with_trajectory
+from src.agent.loop import create_agent, run_agent_with_trajectory
 from src.agent.trajectory import with_feedback
 from src.config import load_config
 from src.display import display_answer, display_error, phase_footer, phase_header
@@ -84,8 +84,9 @@ def main() -> None:
                 f"[green]Learned: created {len(learning_result.helpers_created)} helpers, "
                 f"updated {len(learning_result.helpers_updated)} helpers[/green]"
             )
-            # Reload state with new improvements
-            state = reload_agent_state(state)
+
+        # Always use the updated state from learning loop (contains fresh improvements from disk)
+        state = learning_result.updated_state
 
         phase_footer("learning_loop")
 

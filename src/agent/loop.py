@@ -1,4 +1,5 @@
-from pathlib import Path
+import logging
+import os
 
 import anthropic
 from anthropic.types import MessageParam
@@ -7,7 +8,6 @@ from rich.console import Console
 
 from src.agent.router import process_tool_call
 from src.agent.state import AgentResponse, AgentState
-from src.display import display_tool_call
 from src.agent.trajectory import (
     AgentOutput,
     Message,
@@ -17,17 +17,28 @@ from src.agent.trajectory import (
 )
 from src.agent.user_interaction import build_user_interaction_prompt, get_tools, EXECUTE_CODE_TOOL
 from src.config import Config
+from src.display import display_tool_call
 from src.errors.detection import detect_error, DetectedError
 from src.memory.helper_tools import get_helper_tools
-from src.memory.store import load_improvements as load_improvements_from_store
+from src.memory.store import Improvements
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), force=True)
+logger = logging.getLogger(__name__)
+logger.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 console = Console()
 
 
-def build_system_prompt(state: AgentState) -> str:
-    """Build the system prompt with schema information and helpers."""
+def build_system_prompt(state: AgentState, learning_mode: bool = False) -> str:
+    """Build the system prompt with schema information and optionally knowledge.
+
+    Args:
+        state: Agent state with DataFrame and knowledge
+        learning_mode: If True, include learned knowledge in the prompt.
+            Set to False for vanilla/baseline agents.
+    """
     return build_user_interaction_prompt(
-        state.df, state.improvements, state.improvements_path
+        state.df, state.knowledge, include_improvements=learning_mode
     )
 
 
@@ -68,33 +79,19 @@ Please fix the error and try again."""
 
 
 def create_agent(config: Config) -> AgentState:
-    """Initialize agent state from configuration."""
+    """Initialize agent state from configuration.
+
+    All state starts empty - nothing is loaded from disk.
+    """
     df = pd.read_csv(config.data_path)
     client = anthropic.Anthropic()  # Reads ANTHROPIC_API_KEY from environment
-    improvements_path = Path(config.improvements_path)
-    improvements = load_improvements_from_store(improvements_path)
 
     return AgentState(
         df=df,
-        improvements=improvements,
-        improvements_path=improvements_path,
+        improvements=Improvements(helpers=()),
+        knowledge=(),
         client=client,
         model=config.claude_model,
-    )
-
-
-def reload_agent_state(state: AgentState) -> AgentState:
-    """Reload agent state with fresh improvements from disk.
-
-    Used after the learning loop modifies improvements.
-    """
-    improvements = load_improvements_from_store(state.improvements_path)
-    return AgentState(
-        df=state.df,
-        improvements=improvements,
-        improvements_path=state.improvements_path,
-        client=state.client,
-        model=state.model,
     )
 
 
@@ -127,6 +124,11 @@ def run_agent_with_trajectory(
     else:
         tools = get_tools()
 
+    tool_names = [t['name'] for t in tools]
+    logger.debug(f"Tools available: {tool_names}")
+    if logger.isEnabledFor(logging.DEBUG):
+        console.print(f"[dim][DEBUG] Tools available: {tool_names}[/dim]")
+
     messages: list[MessageParam] = [{"role": "user", "content": question}]
     trajectory_messages: list[Message] = [UserInput(content=question)]
     empty_response_count = 0
@@ -137,7 +139,7 @@ def run_agent_with_trajectory(
         response = state.client.messages.create(
             model=state.model,
             max_tokens=8192,
-            system=build_system_prompt(state),
+            system=build_system_prompt(state, learning_mode=learning_mode),
             tools=tools,
             messages=messages,
         )
@@ -193,6 +195,9 @@ def run_agent_with_trajectory(
             for block in response.content:
                 if block.type == "tool_use":
                     block_input = block.input if isinstance(block.input, dict) else {}
+                    logger.debug(f"Tool called: {block.name} with input: {block_input}")
+                    if logger.isEnabledFor(logging.DEBUG):
+                        console.print(f"[dim][DEBUG] Tool called: {block.name}[/dim]")
 
                     result = process_tool_call(
                         state, block.id, block.name, block_input

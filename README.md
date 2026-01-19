@@ -8,6 +8,7 @@ A data analysis chatbot that learns from mistakes and improves across sessions b
 - [uv](https://docs.astral.sh/uv/) package manager
 - Docker daemon running
 - Anthropic API key
+- A CSV data file to analyze
 
 ## Installation
 
@@ -19,9 +20,14 @@ cd ageemo-data-analysis-agent
 # Install dependencies
 uv sync
 
-# Copy environment file and add your API key
+# Copy environment file and configure
 cp .env.example .env
 # Edit .env and set ANTHROPIC_API_KEY
+
+# Add your CSV data file to the data/ directory
+cp /path/to/your/data.csv data/
+# Edit .env and set DATA_PATH to match, e.g.:
+# DATA_PATH=data/your_data.csv
 
 # Build the Docker sandbox image
 docker build -t ageemo-sandbox:latest docker/sandbox/
@@ -127,23 +133,33 @@ What it tests:
 
 ### Comparing Learning vs Vanilla Agents
 
-Use `src/evaluation/focused_comparison.py` to compare the learning agent against the vanilla (non-learning) agent.
+Use `src/evaluation/comparison.py` to run a statistical comparison between the learning agent and vanilla (non-learning) agent.
+
+```bash
+# Run comparison with 30 questions (default)
+set -a && source .env && set +a && uv run python -m src.evaluation.comparison 30
+
+# Run comparison with custom number of questions and runs
+# Usage: python -m src.evaluation.comparison <n_questions> <n_runs>
+set -a && source .env && set +a && uv run python -m src.evaluation.comparison 50 3
+```
+
+Output includes:
+
+- **Success rate** - Percentage of correct answers with Fisher's exact test
+- **Time per question** - Average time with Welch's t-test
+- **Token usage** - Average tokens with statistical significance
+- **Effect sizes** - Cohen's d and odds ratios
+
+For focused category testing, use `src/evaluation/focused_comparison.py`:
 
 ```bash
 # Preview question categories (dry run - no API key needed)
 uv run python -m src.evaluation.focused_comparison --dry-run
 
-# Run full comparison
+# Run focused comparison on specific categories
 set -a && source .env && set +a && uv run python -m src.evaluation.focused_comparison
 ```
-
-Categories tested:
-
-- **Operating margin** - Questions using F7 formula (vanilla often uses wrong formula)
-- **Trick questions** - Invalid input detection
-- **Very hard questions** - Multi-formula calculation chains
-
-Output: Table showing success rates per category with improvement percentages for learning vs vanilla.
 
 ## Architecture
 

@@ -2,7 +2,7 @@
 
 from src.agent.state import AgentState
 from src.execution.sandbox import execute_sandboxed
-from src.memory.store import Helper, KnowledgeEntry, PendingHelper, save_helper, save_knowledge
+from src.memory.store import Helper, KnowledgeEntry, PendingHelper
 
 
 def handle_execute_code(state: AgentState, tool_input: dict) -> str:
@@ -67,30 +67,6 @@ def _format_result(value) -> str:
     return str(value)
 
 
-def handle_save_helper(state: AgentState, tool_input: dict) -> str:
-    """Save a learned helper function to the improvements store.
-
-    Creates or updates a helper function based on the tool input.
-    If a helper with the same name already exists, it is replaced.
-    """
-    try:
-        helper = Helper(
-            name=tool_input["name"],
-            category=tool_input["category"],
-            code=tool_input["code"],
-            description=tool_input["description"],
-            triggered_by=tool_input["triggered_by"],
-        )
-
-        save_helper(helper, state.improvements_path)
-
-        return f"Helper '{helper.name}' saved successfully to improvements store."
-    except KeyError as e:
-        return f"Error: Missing required field: {e}"
-    except Exception as e:
-        return f"Error saving helper: {e}"
-
-
 def handle_save_helper_pending(
     tool_input: dict,
     existing_helper_names: set[str],
@@ -125,23 +101,25 @@ def handle_save_helper_pending(
     return f"Helper '{helper.name}' {action} (pending verification).", pending
 
 
-def handle_save_knowledge(state: AgentState, tool_input: dict) -> str:
-    """Save domain knowledge as a key-value pair.
+def handle_save_knowledge_pending(tool_input: dict) -> tuple[str, KnowledgeEntry]:
+    """Create a KnowledgeEntry without persisting to disk.
 
-    Creates or updates a knowledge entry based on the tool input.
-    If an entry with the same key already exists, it is replaced.
+    Used during the learning loop to collect knowledge before merging
+    into the agent state.
+
+    Args:
+        tool_input: Tool input containing knowledge fields
+
+    Returns:
+        Tuple of (success message, KnowledgeEntry)
+
+    Raises:
+        KeyError: If required field is missing
     """
-    try:
-        entry = KnowledgeEntry(
-            key=tool_input["key"],
-            value=tool_input["value"],
-            context=tool_input["context"],
-        )
+    entry = KnowledgeEntry(
+        key=tool_input["key"],
+        value=tool_input["value"],
+        context=tool_input["context"],
+    )
 
-        save_knowledge(entry, state.improvements_path)
-
-        return f"Knowledge saved: '{entry.key}' = {entry.value}"
-    except KeyError as e:
-        return f"Error: Missing required field: {e}"
-    except Exception as e:
-        return f"Error saving knowledge: {e}"
+    return f"Knowledge saved: '{entry.key}' = {entry.value}", entry

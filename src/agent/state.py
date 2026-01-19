@@ -1,10 +1,9 @@
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import anthropic
 import pandas as pd
 
-from src.memory.store import Improvements
+from src.memory.store import Improvements, KnowledgeEntry
 
 
 @dataclass(frozen=True)
@@ -13,7 +12,7 @@ class AgentState:
 
     df: pd.DataFrame
     improvements: Improvements
-    improvements_path: Path
+    knowledge: tuple[KnowledgeEntry, ...]
     client: anthropic.Anthropic
     model: str
 

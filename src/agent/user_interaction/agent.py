@@ -5,16 +5,12 @@ the data. It has access to the execute_code tool and any learned helper
 functions.
 """
 
-from pathlib import Path
-
 import pandas as pd
 
 from src.analysis.schema import extract_schema, format_schema_for_prompt
 from src.memory.store import (
-    Improvements,
-    format_helpers_for_prompt,
+    KnowledgeEntry,
     format_knowledge_for_prompt,
-    load_knowledge,
 )
 
 SYSTEM_PROMPT_TEMPLATE = """You are a data analysis assistant. You have access to a pandas DataFrame called `df`.
@@ -36,34 +32,35 @@ DO NOT guess or make assumptions. Ask the user to clarify.
 
 {schema_section}
 {knowledge_section}
-{helpers_section}"""
+"""
 
 
 def build_user_interaction_prompt(
     df: pd.DataFrame,
-    improvements: Improvements,
-    improvements_path: Path,
+    knowledge: tuple[KnowledgeEntry, ...],
+    include_improvements: bool = True,
 ) -> str:
     """Build the system prompt for the User-Interaction Agent.
 
     Args:
         df: The DataFrame being analyzed
-        improvements: The learned improvements containing helper functions
-        improvements_path: Path to improvements directory (for loading knowledge)
+        knowledge: Knowledge entries to include in the prompt
+        include_improvements: If True, include learned knowledge in the prompt.
+            Set to False for vanilla/baseline agents.
 
     Returns:
-        Complete system prompt with schema info, knowledge, and available helpers
+        Complete system prompt with schema info, and optionally knowledge
     """
     schema = extract_schema(df)
     schema_section = format_schema_for_prompt(schema)
-    helpers_section = format_helpers_for_prompt(improvements)
 
-    # Load and format knowledge entries
-    knowledge_entries = load_knowledge(improvements_path)
-    knowledge_section = format_knowledge_for_prompt(knowledge_entries)
+    # Only format knowledge entries when in learning mode
+    if include_improvements and knowledge:
+        knowledge_section = format_knowledge_for_prompt(knowledge)
+    else:
+        knowledge_section = ""
 
     return SYSTEM_PROMPT_TEMPLATE.format(
         schema_section=schema_section,
         knowledge_section=knowledge_section,
-        helpers_section=helpers_section,
     )

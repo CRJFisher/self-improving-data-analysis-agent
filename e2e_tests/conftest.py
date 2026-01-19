@@ -1,8 +1,6 @@
 """Pytest configuration for e2e tests directory."""
 
 import sys
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 
 import anthropic
@@ -45,10 +43,3 @@ def pytest_collection_modifyitems(config, items):
 def client() -> anthropic.Anthropic:
     """Create Anthropic client."""
     return anthropic.Anthropic()
-
-
-@pytest.fixture
-def temp_improvements_dir() -> Iterator[Path]:
-    """Create a temporary directory for improvements."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield Path(tmpdir)

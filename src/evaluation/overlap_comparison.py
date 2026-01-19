@@ -8,9 +8,7 @@ This demonstrates that the learning agent is economically justified only when
 there is significant question overlap allowing helper reuse.
 """
 
-import tempfile
 import time
-from pathlib import Path
 
 from rich.console import Console
 from rich.table import Table
@@ -177,6 +175,8 @@ def _run_vanilla_evaluation(
 ) -> tuple[PerQuestionMetrics, ...]:
     """Run vanilla agent and collect per-question metrics."""
     metrics: list[PerQuestionMetrics] = []
+
+    # Create agent with no improvements for vanilla baseline
     state = create_agent(config)
 
     for i, question in enumerate(questions, 1):
@@ -220,55 +220,49 @@ def _run_learning_evaluation(
     metrics: list[PerQuestionMetrics] = []
     cumulative_helpers = 0
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        improvements_path = Path(tmpdir)
+    # Create initial state - helpers accumulate in-memory across questions
+    state = create_agent(config)
 
-        for i, question in enumerate(questions, 1):
-            if verbose:
-                console.print(f"  [{i}/{len(questions)}] {question.id}: {question.text[:50]}...")
+    for i, question in enumerate(questions, 1):
+        if verbose:
+            console.print(f"  [{i}/{len(questions)}] {question.id}: {question.text[:50]}...")
 
-            # Override config with custom improvements path
-            learning_config = Config(
-                claude_model=config.claude_model,
-                data_path=config.data_path,
-                improvements_path=str(improvements_path),
-                _env_file=None,  # pyright: ignore[reportCallIssue]
-            )
-            state = create_agent(learning_config)
+        start_time = time.perf_counter()
+        response, trajectory = run_agent_with_trajectory(
+            state, question.text, max_turns=max_turns, learning_mode=True
+        )
 
-            start_time = time.perf_counter()
-            response, trajectory = run_agent_with_trajectory(
-                state, question.text, max_turns=max_turns, learning_mode=True
-            )
+        # Run learning loop - returns updated state with new helpers
+        learning_result = run_learning_loop(state, trajectory)
+        elapsed = time.perf_counter() - start_time
 
-            # Run learning loop
-            learning_result = run_learning_loop(state, trajectory)
-            elapsed = time.perf_counter() - start_time
+        # Use updated state for next question (helpers accumulate)
+        state = learning_result.updated_state
 
-            success, _ = _evaluate_response(response, question)
+        success, _ = _evaluate_response(response, question)
 
-            # Track helpers
-            helpers_this_question = len(learning_result.helpers_created)
-            cumulative_helpers += helpers_this_question
+        # Track helpers
+        helpers_this_question = len(learning_result.helpers_created)
+        cumulative_helpers += helpers_this_question
 
-            # Estimate tokens
-            estimated_tokens = (len(question.text) // 4) + (len(response.answer) // 4 if response.answer else 0)
+        # Estimate tokens
+        estimated_tokens = (len(question.text) // 4) + (len(response.answer) // 4 if response.answer else 0)
 
-            metrics.append(PerQuestionMetrics(
-                position=i,
-                question_id=question.id,
-                agent_type="learning",
-                success=success,
-                elapsed_seconds=elapsed,
-                total_tokens=estimated_tokens,
-                helpers_created=helpers_this_question,
-                cumulative_helpers=cumulative_helpers,
-            ))
+        metrics.append(PerQuestionMetrics(
+            position=i,
+            question_id=question.id,
+            agent_type="learning",
+            success=success,
+            elapsed_seconds=elapsed,
+            total_tokens=estimated_tokens,
+            helpers_created=helpers_this_question,
+            cumulative_helpers=cumulative_helpers,
+        ))
 
-            if verbose:
-                status = "[green]PASS[/green]" if success else "[red]FAIL[/red]"
-                helper_info = f", +{helpers_this_question} helpers" if helpers_this_question > 0 else ""
-                console.print(f"    {status} ({elapsed:.1f}s{helper_info}, total: {cumulative_helpers})")
+        if verbose:
+            status = "[green]PASS[/green]" if success else "[red]FAIL[/red]"
+            helper_info = f", +{helpers_this_question} helpers" if helpers_this_question > 0 else ""
+            console.print(f"    {status} ({elapsed:.1f}s{helper_info}, total: {cumulative_helpers})")
 
     return tuple(metrics)
 

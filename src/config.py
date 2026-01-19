@@ -10,9 +10,8 @@ class Config(BaseSettings):
         extra="ignore",  # Ignore extra env vars like ANTHROPIC_API_KEY
     )
 
-    claude_model: str = "claude-sonnet-4-5"
+    claude_model: str = "claude-haiku-4-5"
     data_path: str = "data/FUN_company_pl_actuals_dataset.csv"
-    improvements_path: str = "improvements/"
     log_level: str = "INFO"
 
 

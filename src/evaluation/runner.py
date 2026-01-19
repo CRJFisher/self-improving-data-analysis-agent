@@ -3,7 +3,6 @@
 Runs questions through the agent and collects metrics.
 """
 
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,7 @@ from rich.console import Console
 
 from src.agent.learning_loop import run_learning_loop
 from src.agent.loop import create_agent, run_agent_with_trajectory
-from src.agent.state import AgentResponse
+from src.agent.state import AgentResponse, AgentState
 from src.config import Config
 from src.evaluation.evaluator import (
     evaluate_answer_with_llm,
@@ -143,31 +142,22 @@ def run_single_question_vanilla(
 def run_single_question_learning(
     question: Question,
     config: Config,
-    improvements_path: Path,
+    state: AgentState,
     max_turns: int = 10,
     eval_client: anthropic.Anthropic | None = None,
-) -> RunMetrics:
+) -> tuple[RunMetrics, AgentState]:
     """Run a single question through the learning agent.
 
     Args:
         question: The question to run
         config: Agent configuration
-        improvements_path: Path to store improvements
+        state: Current agent state (may have accumulated improvements)
         max_turns: Maximum agent turns
         eval_client: Anthropic client for LLM evaluation (reused across questions)
 
     Returns:
-        Metrics for this run
+        Tuple of (metrics for this run, updated state with any new improvements)
     """
-    # Override config with custom improvements path
-    learning_config = Config(
-        claude_model=config.claude_model,
-        data_path=config.data_path,
-        improvements_path=str(improvements_path),
-        _env_file=None,  # pyright: ignore[reportCallIssue]
-    )
-    state = create_agent(learning_config)
-
     start_time = time.perf_counter()
     response, trajectory = run_agent_with_trajectory(
         state, question.text, max_turns=max_turns, learning_mode=True
@@ -177,13 +167,13 @@ def run_single_question_learning(
     learning_result = run_learning_loop(state, trajectory)
     elapsed = time.perf_counter() - start_time
 
-    success, verdict = _evaluate_response(response, question, learning_config, eval_client)
+    success, verdict = _evaluate_response(response, question, config, eval_client)
 
     # Estimate tokens
     estimated_input = len(question.text) // 4
     estimated_output = len(response.answer) // 4 if response.answer else 0
 
-    return RunMetrics(
+    metrics = RunMetrics(
         question_id=question.id,
         agent_type="learning",
         success=success,
@@ -195,6 +185,9 @@ def run_single_question_learning(
         helpers_created=len(learning_result.helpers_created),
         helpers_used=0,  # Would need to track helper usage in agent
     )
+
+    # Return updated state for next question
+    return metrics, learning_result.updated_state
 
 
 def _evaluate_response(
@@ -319,22 +312,21 @@ def run_evaluation(
     # Create a single client for LLM evaluation (reused across all questions)
     eval_client = anthropic.Anthropic()
 
-    # For learning agent, use a persistent improvements directory across questions
+    # For learning agent, maintain state across questions for cumulative learning
     if agent_type == "learning":
-        with tempfile.TemporaryDirectory() as tmpdir:
-            improvements_path = Path(tmpdir)
-            for i, question in enumerate(ordered_questions, 1):
-                if verbose:
-                    console.print(f"[{i}/{len(ordered_questions)}] {question.id}: {question.text[:50]}...")
+        state = create_agent(config)
+        for i, question in enumerate(ordered_questions, 1):
+            if verbose:
+                console.print(f"[{i}/{len(ordered_questions)}] {question.id}: {question.text[:50]}...")
 
-                metric = run_single_question_learning(
-                    question, config, improvements_path, max_turns, eval_client
-                )
-                metrics.append(metric)
+            metric, state = run_single_question_learning(
+                question, config, state, max_turns, eval_client
+            )
+            metrics.append(metric)
 
-                if verbose:
-                    status = "[green]PASS[/green]" if metric.success else "[red]FAIL[/red]"
-                    console.print(f"  {status} ({metric.elapsed_seconds:.1f}s, {metric.helpers_created} helpers)")
+            if verbose:
+                status = "[green]PASS[/green]" if metric.success else "[red]FAIL[/red]"
+                console.print(f"  {status} ({metric.elapsed_seconds:.1f}s, {metric.helpers_created} helpers)")
     else:
         for i, question in enumerate(ordered_questions, 1):
             if verbose:

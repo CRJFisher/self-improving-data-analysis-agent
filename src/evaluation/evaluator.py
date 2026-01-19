@@ -11,7 +11,6 @@ Extracted from e2e_tests/agent_loop_test.py for reuse in evaluation framework.
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 import anthropic
 from pydantic import BaseModel
@@ -26,7 +25,6 @@ from src.agent.trajectory import (
     had_recovery,
 )
 from src.evaluation.types import EvaluationVerdict
-from src.memory.store import load_improvements, load_knowledge
 
 
 @dataclass
@@ -555,7 +553,6 @@ def evaluate_learning_loop_result(
     client: anthropic.Anthropic,
     trajectory: Trajectory,
     learning_result: LearningLoopResult,
-    improvements_path: Path,
     expected_description: str,
 ) -> LearningLoopEvaluation:
     """Use Claude to evaluate whether the learning loop produced good helpers.
@@ -564,21 +561,20 @@ def evaluate_learning_loop_result(
         client: Anthropic client
         trajectory: The original trajectory that was analyzed
         learning_result: The result from the learning loop
-        improvements_path: Path to load created helpers
         expected_description: Description of expected learning outcome for this trajectory
 
     Returns:
         LearningLoopEvaluation with verdict and reasoning
     """
-    # Load any created helpers to show their code
-    improvements = load_improvements(improvements_path)
+    # Get improvements and knowledge from the learning result's updated state
+    improvements = learning_result.updated_state.improvements
     helper_code = ""
     for helper in improvements.helpers:
         if helper.name in learning_result.helpers_created:
             helper_code += f"\n--- {helper.name} ---\n{helper.code}\n"
 
-    # Load any saved knowledge entries
-    knowledge_entries = load_knowledge(improvements_path)
+    # Get knowledge entries from state
+    knowledge_entries = learning_result.updated_state.knowledge
     knowledge_text = ""
     for entry in knowledge_entries:
         knowledge_text += f"\n- {entry.key}: {entry.value}"

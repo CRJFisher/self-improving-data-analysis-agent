@@ -5,11 +5,13 @@ agent's capabilities through learned helper functions.
 
 Architecture:
 1. User-Interaction Agent runs and produces a trajectory
-2. Tool-Editor Agent reviews trajectory and may create/edit helpers (not persisted)
+2. Tool-Editor Agent reviews trajectory and may create/edit helpers (in-memory only)
 3. Re-run User-Interaction Agent with pending helpers
 4. Evaluator Agent compares original vs retry trajectory
-5. If PERSIST_AND_STOP, persist helpers; if RERUN_TOOL_EDITOR, iterate with feedback
+5. If PERSIST_AND_STOP, merge helpers into state; if RERUN_TOOL_EDITOR, iterate with feedback
 6. Loop until PERSIST_AND_STOP or max iterations reached
+
+Note: All state is in-memory only. Nothing is persisted to disk.
 """
 
 from dataclasses import dataclass
@@ -28,10 +30,9 @@ from src.display import (
 from src.agent.loop import run_agent_with_trajectory
 from src.agent.state import AgentState
 from src.agent.tool_editor import build_tool_editor_prompt, get_tools as get_tool_editor_tools
-from src.agent.tool_handlers import handle_save_helper_pending
+from src.agent.tool_handlers import handle_save_helper_pending, handle_save_knowledge_pending
 from src.agent.trajectory import (
     Trajectory,
-    TrajectoryWithImprovements,
     get_question,
     get_tool_calls,
 )
@@ -39,10 +40,8 @@ from src.memory.store import (
     KnowledgeEntry,
     PendingHelper,
     PendingImprovements,
-    load_improvements,
     merge_improvements_with_pending,
-    persist_pending_improvements,
-    save_knowledge,
+    merge_knowledge,
 )
 
 console = Console()
@@ -65,6 +64,14 @@ def _format_tool_outputs(trajectory: Trajectory) -> str:
 
 
 @dataclass(frozen=True)
+class ToolEditorResult:
+    """Result from running the tool-editor."""
+
+    pending_improvements: PendingImprovements
+    knowledge_entries: tuple[KnowledgeEntry, ...]
+
+
+@dataclass(frozen=True)
 class LearningLoopResult:
     """Result of running the learning loop."""
 
@@ -73,6 +80,7 @@ class LearningLoopResult:
     helpers_created: tuple[str, ...]
     helpers_updated: tuple[str, ...]
     final_decision: EvaluatorDecision | None
+    updated_state: AgentState
 
 
 def run_learning_loop(
@@ -83,10 +91,12 @@ def run_learning_loop(
     """Run the learning loop to potentially improve agent capabilities.
 
     The loop:
-    1. Runs tool-editor to create helpers (not persisted)
+    1. Runs tool-editor to create helpers (in-memory only)
     2. Re-runs user-interaction agent with pending helpers
     3. Evaluator compares original vs retry trajectory
-    4. Persists helpers if successful, or iterates with feedback
+    4. Merges helpers into state if successful, or iterates with feedback
+
+    All state changes are in-memory only - nothing is persisted to disk.
 
     Args:
         state: Current agent state
@@ -94,11 +104,12 @@ def run_learning_loop(
         max_iterations: Maximum learning iterations (default 5)
 
     Returns:
-        LearningLoopResult with final trajectory and changes made
+        LearningLoopResult with final trajectory, changes made, and updated state
     """
     all_helpers_created: list[str] = []
     all_helpers_updated: list[str] = []
     cumulative_pending_helpers: list[PendingHelper] = []  # Track helpers across iterations
+    accumulated_knowledge: tuple[KnowledgeEntry, ...] = state.knowledge  # Start with existing knowledge
     original_trajectory = trajectory
     current_trajectory = trajectory
     final_decision: EvaluatorDecision | None = None
@@ -110,9 +121,9 @@ def run_learning_loop(
     for iteration in range(1, max_iterations + 1):
         iteration_header(iteration, max_iterations)
 
-        # 1. Run Tool-Editor Agent (does NOT persist helpers)
+        # 1. Run Tool-Editor Agent (does NOT persist - returns in-memory results)
         phase_header("Tool-Editor", "tool_editor", f"Iteration {iteration}")
-        trajectory_with_improvements = run_tool_editor(
+        tool_editor_result = run_tool_editor(
             state,
             current_trajectory,
             iteration,
@@ -120,8 +131,12 @@ def run_learning_loop(
             previous_pending=previous_pending,
             retry_trajectory=previous_retry_trajectory,
         )
-        pending = trajectory_with_improvements.pending_improvements
+        pending = tool_editor_result.pending_improvements
         phase_footer("tool_editor")
+
+        # Accumulate knowledge from this iteration
+        for entry in tool_editor_result.knowledge_entries:
+            accumulated_knowledge = merge_knowledge(accumulated_knowledge, entry)
 
         # Track all changes for reporting
         all_helpers_created.extend(pending.helpers_created)
@@ -138,15 +153,14 @@ def run_learning_loop(
 
         # 2. If no changes THIS iteration, check if we have cumulative helpers
         if not pending.had_changes:
-            # If we have accumulated helpers from previous iterations, persist them
+            # If we have accumulated helpers from previous iterations, merge them
             if cumulative_pending_helpers:
                 cumulative_pending = PendingImprovements(
                     pending_helpers=tuple(cumulative_pending_helpers)
                 )
-                persist_pending_improvements(cumulative_pending, state.improvements_path)
                 final_decision = EvaluatorDecision(
                     decision="PERSIST_AND_STOP",
-                    reason="No new helpers this iteration - persisting previous helpers",
+                    reason="No new helpers this iteration - keeping previous helpers",
                 )
                 decision_display(
                     final_decision.decision,
@@ -164,7 +178,7 @@ def run_learning_loop(
                 )
             break
 
-        # 3. Inject ALL accumulated improvements into state (in-memory only)
+        # 3. Inject ALL accumulated improvements into state (in-memory)
         # Use cumulative helpers so retry has access to all helpers from all iterations
         cumulative_pending = PendingImprovements(
             pending_helpers=tuple(cumulative_pending_helpers)
@@ -173,7 +187,7 @@ def run_learning_loop(
         state_with_pending = AgentState(
             df=state.df,
             improvements=merged_improvements,
-            improvements_path=state.improvements_path,
+            knowledge=accumulated_knowledge,
             client=state.client,
             model=state.model,
         )
@@ -200,9 +214,8 @@ def run_learning_loop(
         )
         final_decision = decision
 
-        # 6. If learning was successful, persist ALL accumulated helpers and stop
+        # 6. If learning was successful, merge ALL accumulated helpers and stop
         if decision.decision == "PERSIST_AND_STOP":
-            persist_pending_improvements(cumulative_pending, state.improvements_path)
             decision_display(
                 decision.decision,
                 decision.reason,
@@ -225,12 +238,30 @@ def run_learning_loop(
         previous_retry_trajectory = retry_trajectory
         current_trajectory = retry_trajectory
 
+    # Build final state with merged improvements and accumulated knowledge
+    if cumulative_pending_helpers:
+        cumulative_pending = PendingImprovements(
+            pending_helpers=tuple(cumulative_pending_helpers)
+        )
+        final_improvements = merge_improvements_with_pending(state.improvements, cumulative_pending)
+    else:
+        final_improvements = state.improvements
+
+    updated_state = AgentState(
+        df=state.df,
+        improvements=final_improvements,
+        knowledge=accumulated_knowledge,
+        client=state.client,
+        model=state.model,
+    )
+
     return LearningLoopResult(
         final_trajectory=current_trajectory,
         iterations_used=iteration,
         helpers_created=tuple(all_helpers_created),
         helpers_updated=tuple(all_helpers_updated),
         final_decision=final_decision,
+        updated_state=updated_state,
     )
 
 
@@ -241,11 +272,11 @@ def run_tool_editor(
     feedback: str | None = None,
     previous_pending: PendingImprovements | None = None,
     retry_trajectory: Trajectory | None = None,
-) -> TrajectoryWithImprovements:
+) -> ToolEditorResult:
     """Run the Tool-Editor Agent to potentially create/edit helpers.
 
-    Helpers are NOT persisted to disk. They are returned as PendingImprovements
-    for verification by re-running the user-interaction agent.
+    Helpers and knowledge are NOT persisted to disk. They are returned
+    for the learning loop to track in-memory.
 
     Args:
         state: Current agent state
@@ -256,13 +287,13 @@ def run_tool_editor(
         retry_trajectory: Trajectory from the retry run with previous helpers
 
     Returns:
-        TrajectoryWithImprovements with pending helpers (not persisted)
+        ToolEditorResult with pending helpers and knowledge entries (not persisted)
     """
-    # Load current improvements for context
-    improvements = load_improvements(state.improvements_path)
+    # Use current improvements from state for context
+    improvements = state.improvements
 
-    # Build the Tool-Editor prompt
-    system_prompt = build_tool_editor_prompt(trajectory, improvements)
+    # Build the Tool-Editor prompt (include schema for context)
+    system_prompt = build_tool_editor_prompt(trajectory, improvements, state.df)
 
     # Add previous iteration context if this is a retry
     if feedback or previous_pending:
@@ -308,6 +339,7 @@ def run_tool_editor(
     ]
 
     pending_helpers: list[PendingHelper] = []
+    knowledge_entries: list[KnowledgeEntry] = []
 
     # Get names of existing helpers to track creates vs updates
     existing_helper_names = {h.name for h in improvements.helpers}
@@ -337,7 +369,7 @@ def run_tool_editor(
                         block_input = block.input if isinstance(block.input, dict) else {}
 
                         try:
-                            # Use pending handler instead of persisting
+                            # Use pending handler - doesn't persist to disk
                             result_msg, pending_helper = handle_save_helper_pending(
                                 block_input, existing_helper_names
                             )
@@ -368,17 +400,13 @@ def run_tool_editor(
                                 "is_error": True,
                             })
                     elif block.name == "save_knowledge":
-                        # Save knowledge directly (doesn't need verification)
+                        # Collect knowledge entry - doesn't persist to disk
                         block_input = block.input if isinstance(block.input, dict) else {}
 
                         try:
-                            entry = KnowledgeEntry(
-                                key=str(block_input["key"]),
-                                value=str(block_input["value"]),
-                                context=str(block_input["context"]),
-                            )
-                            save_knowledge(entry, state.improvements_path)
-                            result_msg = f"Knowledge saved: '{entry.key}' = {entry.value}"
+                            result_msg, entry = handle_save_knowledge_pending(block_input)
+                            knowledge_entries.append(entry)
+
                             tool_results.append({
                                 "type": "tool_result",
                                 "tool_use_id": block.id,
@@ -404,10 +432,10 @@ def run_tool_editor(
             messages.append({"role": "assistant", "content": response.content})
             messages.append({"role": "user", "content": tool_results})
 
-    # Build PendingImprovements from collected helpers
+    # Build result from collected helpers and knowledge
     pending_improvements = PendingImprovements(pending_helpers=tuple(pending_helpers))
 
-    return TrajectoryWithImprovements(
-        trajectory=trajectory,
+    return ToolEditorResult(
         pending_improvements=pending_improvements,
+        knowledge_entries=tuple(knowledge_entries),
     )

@@ -1,16 +1,16 @@
-"""Persistent memory storage for learned helper functions.
+"""In-memory storage for learned helper functions and knowledge.
 
 Implements a Voyager-style skill library where helpers are stored as executable
 Python code. Helpers are categorized as either:
 - Discovery: Expose dataset structure (e.g., get_valid_products, get_l1_l2_mapping)
 - Processing: Perform reusable calculations (e.g., calculate_operating_margin)
+
+Note: All state is in-memory only. Nothing is persisted to disk.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Callable, Literal
-import json
 
 
 HelperCategory = Literal["discovery", "processing"]
@@ -74,7 +74,7 @@ class Improvements:
 
 @dataclass(frozen=True)
 class PendingHelper:
-    """A helper created but not yet persisted to disk.
+    """A helper created during the learning loop.
 
     Used during the learning loop to track helpers before they are
     verified by re-running the user-interaction agent.
@@ -86,10 +86,10 @@ class PendingHelper:
 
 @dataclass(frozen=True)
 class PendingImprovements:
-    """Collection of helpers created during learning, not yet persisted.
+    """Collection of helpers created during learning.
 
     These are created by the tool-editor and held in memory until the
-    evaluator confirms they should be persisted.
+    evaluator confirms they should be merged into the agent state.
     """
 
     pending_helpers: tuple[PendingHelper, ...]
@@ -115,87 +115,17 @@ class PendingImprovements:
         return tuple(p.helper for p in self.pending_helpers)
 
 
-def load_improvements(path: Path) -> Improvements:
-    """Load all improvements from JSON file.
-
-    Args:
-        path: Path to improvements directory or JSON file
-
-    Returns:
-        Improvements containing all loaded helpers
-    """
-    json_path = _get_json_path(path)
-
-    if not json_path.exists():
-        return Improvements(helpers=())
-
-    data = json.loads(json_path.read_text())
-    helpers = tuple(
-        Helper(
-            name=h["name"],
-            category=h["category"],
-            code=h["code"],
-            description=h["description"],
-            triggered_by=h["triggered_by"],
-            created_at=h.get("created_at", ""),
-        )
-        for h in data.get("helpers", [])
-    )
-    return Improvements(helpers=helpers)
-
-
-def save_helper(helper: Helper, path: Path) -> None:
-    """Add or replace a helper in the improvements file.
-
-    If a helper with the same name exists, it is REPLACED (not duplicated).
-    This enables iterative improvement across loop iterations.
-
-    Args:
-        helper: The helper to save
-        path: Path to improvements directory or JSON file
-    """
-    improvements = load_improvements(path)
-
-    # Replace if exists, otherwise append
-    helpers = [h for h in improvements.helpers if h.name != helper.name]
-    helpers.append(helper)
-
-    _write_improvements(path, helpers)
-
-
-def delete_helper(name: str, path: Path) -> bool:
-    """Remove a helper from the improvements file.
-
-    Args:
-        name: Name of the helper to delete
-        path: Path to improvements directory or JSON file
-
-    Returns:
-        True if helper was found and deleted, False otherwise
-    """
-    improvements = load_improvements(path)
-    original_count = len(improvements.helpers)
-
-    helpers = [h for h in improvements.helpers if h.name != name]
-
-    if len(helpers) == original_count:
-        return False
-
-    _write_improvements(path, helpers)
-    return True
-
-
 def merge_improvements_with_pending(
     improvements: Improvements,
     pending: PendingImprovements,
 ) -> Improvements:
     """Create a new Improvements object with pending helpers merged in.
 
-    Used to inject pending helpers into AgentState before re-running
-    the user-interaction agent. Does NOT persist to disk.
+    Used to inject pending helpers into AgentState. Updates replace existing
+    helpers with the same name.
 
     Args:
-        improvements: Current persisted improvements
+        improvements: Current improvements
         pending: Pending helpers to merge
 
     Returns:
@@ -211,20 +141,24 @@ def merge_improvements_with_pending(
     return Improvements(helpers=tuple(helpers_dict.values()))
 
 
-def persist_pending_improvements(
-    pending: PendingImprovements,
-    path: Path,
-) -> None:
-    """Persist pending helpers to the improvements file.
+def merge_knowledge(
+    existing: tuple[KnowledgeEntry, ...],
+    new_entry: KnowledgeEntry,
+) -> tuple[KnowledgeEntry, ...]:
+    """Merge a new knowledge entry into existing entries (in-memory).
 
-    Called only when the evaluator decides learning was successful.
+    If an entry with the same key exists, it is replaced.
 
     Args:
-        pending: The pending improvements to persist
-        path: Path to improvements directory or JSON file
+        existing: Existing knowledge entries
+        new_entry: New entry to merge
+
+    Returns:
+        Tuple of knowledge entries with new entry merged
     """
-    for ph in pending.pending_helpers:
-        save_helper(ph.helper, path)
+    entries = [e for e in existing if e.key != new_entry.key]
+    entries.append(new_entry)
+    return tuple(entries)
 
 
 def exec_helpers(improvements: Improvements) -> dict[str, Callable[..., Any]]:
@@ -301,135 +235,6 @@ def get_helpers_code_block(improvements: Improvements) -> str:
         return ""
 
     return "\n\n".join(h.code for h in improvements.helpers)
-
-
-def _get_json_path(path: Path) -> Path:
-    """Get the path to the improvements.json file.
-
-    Args:
-        path: Either a directory path or direct path to JSON file
-
-    Returns:
-        Path to the improvements.json file
-    """
-    if path.suffix == ".json":
-        return path
-    return path / "improvements.json"
-
-
-def _write_improvements(path: Path, helpers: list[Helper]) -> None:
-    """Write improvements to JSON file.
-
-    Args:
-        path: Path to improvements directory or JSON file
-        helpers: List of helpers to write
-    """
-    json_path = _get_json_path(path)
-
-    # Ensure directory exists
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-
-    data = {
-        "helpers": [
-            {
-                "name": h.name,
-                "category": h.category,
-                "code": h.code,
-                "description": h.description,
-                "triggered_by": h.triggered_by,
-                "created_at": h.created_at,
-            }
-            for h in helpers
-        ]
-    }
-    json_path.write_text(json.dumps(data, indent=2))
-
-
-# Knowledge storage functions
-
-
-def _get_knowledge_json_path(path: Path) -> Path:
-    """Get the path to the knowledge.json file.
-
-    Args:
-        path: Either a directory path or direct path to JSON file
-
-    Returns:
-        Path to the knowledge.json file
-    """
-    if path.suffix == ".json":
-        return path
-    return path / "knowledge.json"
-
-
-def load_knowledge(path: Path) -> tuple[KnowledgeEntry, ...]:
-    """Load all knowledge entries from JSON file.
-
-    Args:
-        path: Path to knowledge directory or JSON file
-
-    Returns:
-        Tuple of KnowledgeEntry objects
-    """
-    json_path = _get_knowledge_json_path(path)
-
-    if not json_path.exists():
-        return ()
-
-    data = json.loads(json_path.read_text())
-    return tuple(
-        KnowledgeEntry(
-            key=k["key"],
-            value=k["value"],
-            context=k["context"],
-            created_at=k.get("created_at", ""),
-        )
-        for k in data.get("knowledge", [])
-    )
-
-
-def save_knowledge(entry: KnowledgeEntry, path: Path) -> None:
-    """Add or replace a knowledge entry (keyed by entry.key).
-
-    If an entry with the same key exists, it is REPLACED (not duplicated).
-
-    Args:
-        entry: The knowledge entry to save
-        path: Path to knowledge directory or JSON file
-    """
-    existing = load_knowledge(path)
-
-    # Replace if exists, otherwise append
-    entries = [e for e in existing if e.key != entry.key]
-    entries.append(entry)
-
-    _write_knowledge(path, entries)
-
-
-def _write_knowledge(path: Path, entries: list[KnowledgeEntry]) -> None:
-    """Write knowledge entries to JSON file.
-
-    Args:
-        path: Path to knowledge directory or JSON file
-        entries: List of knowledge entries to write
-    """
-    json_path = _get_knowledge_json_path(path)
-
-    # Ensure directory exists
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-
-    data = {
-        "knowledge": [
-            {
-                "key": e.key,
-                "value": e.value,
-                "context": e.context,
-                "created_at": e.created_at,
-            }
-            for e in entries
-        ]
-    }
-    json_path.write_text(json.dumps(data, indent=2))
 
 
 def format_knowledge_for_prompt(entries: tuple[KnowledgeEntry, ...]) -> str:

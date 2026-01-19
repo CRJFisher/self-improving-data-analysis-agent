@@ -1,8 +1,4 @@
-"""Tests for the persistent memory storage module."""
-
-import json
-import tempfile
-from pathlib import Path
+"""Tests for the in-memory storage module."""
 
 import pytest
 
@@ -10,23 +6,15 @@ from src.memory.store import (
     Helper,
     Improvements,
     KnowledgeEntry,
-    delete_helper,
+    PendingHelper,
+    PendingImprovements,
     exec_helpers,
     format_helpers_for_prompt,
     format_knowledge_for_prompt,
     get_helpers_code_block,
-    load_improvements,
-    load_knowledge,
-    save_helper,
-    save_knowledge,
+    merge_improvements_with_pending,
+    merge_knowledge,
 )
-
-
-@pytest.fixture
-def temp_improvements_dir():
-    """Create a temporary directory for improvements storage."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield Path(tmpdir)
 
 
 @pytest.fixture
@@ -117,128 +105,59 @@ class TestImprovements:
         assert improvements.processing_helpers[0].name == "calculate_total"
 
 
-class TestLoadImprovements:
-    """Tests for load_improvements function."""
+class TestMergeImprovementsWithPending:
+    """Tests for merge_improvements_with_pending function."""
 
-    def test_load_nonexistent_file(self, temp_improvements_dir):
-        """Loading from nonexistent file should return empty improvements."""
-        improvements = load_improvements(temp_improvements_dir)
-        assert improvements.helpers == ()
+    def test_merge_empty_pending(self, sample_discovery_helper):
+        """Merging empty pending should return original improvements."""
+        improvements = Improvements(helpers=(sample_discovery_helper,))
+        pending = PendingImprovements(pending_helpers=())
 
-    def test_load_existing_file(self, temp_improvements_dir):
-        """Should load helpers from existing JSON file."""
-        json_path = temp_improvements_dir / "improvements.json"
-        data = {
-            "helpers": [
-                {
-                    "name": "test_helper",
-                    "category": "discovery",
-                    "code": "def test_helper(df): return True",
-                    "description": "A test helper",
-                    "triggered_by": "test",
-                    "created_at": "2024-01-01T00:00:00Z",
-                }
-            ]
-        }
-        json_path.write_text(json.dumps(data))
+        result = merge_improvements_with_pending(improvements, pending)
 
-        improvements = load_improvements(temp_improvements_dir)
+        assert len(result.helpers) == 1
+        assert result.helpers[0].name == "get_valid_products"
 
-        assert len(improvements.helpers) == 1
-        assert improvements.helpers[0].name == "test_helper"
-        assert improvements.helpers[0].category == "discovery"
-
-    def test_load_from_json_path(self, temp_improvements_dir):
-        """Should load when given direct path to JSON file."""
-        json_path = temp_improvements_dir / "improvements.json"
-        data = {"helpers": []}
-        json_path.write_text(json.dumps(data))
-
-        improvements = load_improvements(json_path)
-        assert improvements.helpers == ()
-
-
-class TestSaveHelper:
-    """Tests for save_helper function."""
-
-    def test_save_new_helper(self, temp_improvements_dir, sample_discovery_helper):
-        """Should save a new helper to the improvements file."""
-        save_helper(sample_discovery_helper, temp_improvements_dir)
-
-        improvements = load_improvements(temp_improvements_dir)
-        assert len(improvements.helpers) == 1
-        assert improvements.helpers[0].name == "get_valid_products"
-
-    def test_save_creates_directory(self, temp_improvements_dir):
-        """Should create directory if it doesn't exist."""
-        nested_path = temp_improvements_dir / "nested" / "path"
-        helper = Helper(
-            name="test",
-            category="discovery",
-            code="def test(df): pass",
-            description="test",
-            triggered_by="test",
+    def test_merge_adds_new_helper(self, sample_discovery_helper, sample_processing_helper):
+        """Merging should add new helpers."""
+        improvements = Improvements(helpers=(sample_discovery_helper,))
+        pending = PendingImprovements(
+            pending_helpers=(PendingHelper(helper=sample_processing_helper, is_update=False),)
         )
 
-        save_helper(helper, nested_path)
+        result = merge_improvements_with_pending(improvements, pending)
 
-        assert (nested_path / "improvements.json").exists()
+        assert len(result.helpers) == 2
+        names = {h.name for h in result.helpers}
+        assert "get_valid_products" in names
+        assert "calculate_total" in names
 
-    def test_save_overwrites_existing(self, temp_improvements_dir):
-        """Should replace helper with same name instead of duplicating."""
-        helper_v1 = Helper(
-            name="my_helper",
-            category="discovery",
-            code="def my_helper(df): return 1",
-            description="Version 1",
-            triggered_by="initial",
-        )
-        helper_v2 = Helper(
+    def test_merge_updates_existing_helper(self):
+        """Merging should replace helper with same name."""
+        original = Helper(
             name="my_helper",
             category="processing",
-            code="def my_helper(df): return 2",
-            description="Version 2",
-            triggered_by="updated",
+            code="def my_helper(): return 1",
+            description="Original",
+            triggered_by="test",
+        )
+        updated = Helper(
+            name="my_helper",
+            category="processing",
+            code="def my_helper(): return 2",
+            description="Updated",
+            triggered_by="test",
+        )
+        improvements = Improvements(helpers=(original,))
+        pending = PendingImprovements(
+            pending_helpers=(PendingHelper(helper=updated, is_update=True),)
         )
 
-        save_helper(helper_v1, temp_improvements_dir)
-        save_helper(helper_v2, temp_improvements_dir)
+        result = merge_improvements_with_pending(improvements, pending)
 
-        improvements = load_improvements(temp_improvements_dir)
-        assert len(improvements.helpers) == 1
-        assert improvements.helpers[0].description == "Version 2"
-        assert improvements.helpers[0].category == "processing"
-
-    def test_save_multiple_helpers(
-        self, temp_improvements_dir, sample_discovery_helper, sample_processing_helper
-    ):
-        """Should accumulate multiple different helpers."""
-        save_helper(sample_discovery_helper, temp_improvements_dir)
-        save_helper(sample_processing_helper, temp_improvements_dir)
-
-        improvements = load_improvements(temp_improvements_dir)
-        assert len(improvements.helpers) == 2
-
-
-class TestDeleteHelper:
-    """Tests for delete_helper function."""
-
-    def test_delete_existing_helper(
-        self, temp_improvements_dir, sample_discovery_helper
-    ):
-        """Should delete an existing helper."""
-        save_helper(sample_discovery_helper, temp_improvements_dir)
-
-        result = delete_helper("get_valid_products", temp_improvements_dir)
-
-        assert result is True
-        improvements = load_improvements(temp_improvements_dir)
-        assert len(improvements.helpers) == 0
-
-    def test_delete_nonexistent_helper(self, temp_improvements_dir):
-        """Should return False for nonexistent helper."""
-        result = delete_helper("nonexistent", temp_improvements_dir)
-        assert result is False
+        assert len(result.helpers) == 1
+        assert result.helpers[0].description == "Updated"
+        assert "return 2" in result.helpers[0].code
 
 
 class TestExecHelpers:
@@ -412,107 +331,57 @@ class TestKnowledgeEntry:
             setattr(entry, "key", "changed")
 
 
-class TestLoadKnowledge:
-    """Tests for load_knowledge function."""
+class TestMergeKnowledge:
+    """Tests for merge_knowledge function."""
 
-    def test_load_nonexistent_file(self, temp_improvements_dir):
-        """Loading from nonexistent file should return empty tuple."""
-        entries = load_knowledge(temp_improvements_dir)
-        assert entries == ()
-
-    def test_load_existing_file(self, temp_improvements_dir):
-        """Should load knowledge entries from existing JSON file."""
-        json_path = temp_improvements_dir / "knowledge.json"
-        data = {
-            "knowledge": [
-                {
-                    "key": "test_key",
-                    "value": "test_value",
-                    "context": "test context",
-                    "created_at": "2024-01-01T00:00:00Z",
-                }
-            ]
-        }
-        json_path.write_text(json.dumps(data))
-
-        entries = load_knowledge(temp_improvements_dir)
-
-        assert len(entries) == 1
-        assert entries[0].key == "test_key"
-        assert entries[0].value == "test_value"
-        assert entries[0].context == "test context"
-
-
-class TestSaveKnowledge:
-    """Tests for save_knowledge function."""
-
-    def test_save_new_entry(self, temp_improvements_dir):
-        """Should save a new knowledge entry."""
-        entry = KnowledgeEntry(
+    def test_merge_into_empty(self):
+        """Should add entry to empty tuple."""
+        existing: tuple[KnowledgeEntry, ...] = ()
+        new_entry = KnowledgeEntry(
             key="region_apac",
             value="Japan, Australia",
             context="User clarification",
         )
 
-        save_knowledge(entry, temp_improvements_dir)
+        result = merge_knowledge(existing, new_entry)
 
-        entries = load_knowledge(temp_improvements_dir)
-        assert len(entries) == 1
-        assert entries[0].key == "region_apac"
-        assert entries[0].value == "Japan, Australia"
+        assert len(result) == 1
+        assert result[0].key == "region_apac"
 
-    def test_save_creates_directory(self, temp_improvements_dir):
-        """Should create directory if it doesn't exist."""
-        nested_path = temp_improvements_dir / "nested" / "path"
-        entry = KnowledgeEntry(
-            key="test",
-            value="test value",
+    def test_merge_adds_new_entry(self):
+        """Should add new entry with different key."""
+        existing = (
+            KnowledgeEntry(key="region_apac", value="Japan, Australia", context="test"),
+        )
+        new_entry = KnowledgeEntry(
+            key="region_emea",
+            value="UK, Germany",
             context="test",
         )
 
-        save_knowledge(entry, nested_path)
+        result = merge_knowledge(existing, new_entry)
 
-        assert (nested_path / "knowledge.json").exists()
+        assert len(result) == 2
+        keys = {e.key for e in result}
+        assert "region_apac" in keys
+        assert "region_emea" in keys
 
-    def test_save_updates_existing_key(self, temp_improvements_dir):
-        """Should replace entry with same key instead of duplicating."""
-        entry_v1 = KnowledgeEntry(
-            key="region_apac",
-            value="Japan only",
-            context="Initial clarification",
+    def test_merge_updates_existing_key(self):
+        """Should replace entry with same key."""
+        existing = (
+            KnowledgeEntry(key="region_apac", value="Japan only", context="initial"),
         )
-        entry_v2 = KnowledgeEntry(
+        new_entry = KnowledgeEntry(
             key="region_apac",
             value="Japan, Australia, Korea",
-            context="Updated clarification",
+            context="updated",
         )
 
-        save_knowledge(entry_v1, temp_improvements_dir)
-        save_knowledge(entry_v2, temp_improvements_dir)
+        result = merge_knowledge(existing, new_entry)
 
-        entries = load_knowledge(temp_improvements_dir)
-        assert len(entries) == 1
-        assert entries[0].value == "Japan, Australia, Korea"
-        assert entries[0].context == "Updated clarification"
-
-    def test_save_multiple_entries(self, temp_improvements_dir):
-        """Should accumulate multiple different entries."""
-        entry1 = KnowledgeEntry(
-            key="region_apac",
-            value="Japan, Australia",
-            context="APAC definition",
-        )
-        entry2 = KnowledgeEntry(
-            key="region_emea",
-            value="UK, Germany",
-            context="EMEA definition",
-        )
-
-        save_knowledge(entry1, temp_improvements_dir)
-        save_knowledge(entry2, temp_improvements_dir)
-
-        entries = load_knowledge(temp_improvements_dir)
-        assert len(entries) == 2
+        assert len(result) == 1
+        assert result[0].value == "Japan, Australia, Korea"
+        assert result[0].context == "updated"
 
 
 class TestFormatKnowledgeForPrompt:
@@ -550,3 +419,46 @@ class TestFormatKnowledgeForPrompt:
         assert "## Known Domain Knowledge" in result
         assert "- **region_apac**: Japan, Australia" in result
         assert "- **threshold_low**: < 10%" in result
+
+
+class TestPendingImprovements:
+    """Tests for PendingImprovements dataclass."""
+
+    def test_empty_pending(self):
+        """Empty pending should report no changes."""
+        pending = PendingImprovements(pending_helpers=())
+        assert pending.had_changes is False
+        assert pending.helpers_created == ()
+        assert pending.helpers_updated == ()
+
+    def test_pending_with_new_helper(self, sample_discovery_helper):
+        """Should track newly created helper."""
+        pending = PendingImprovements(
+            pending_helpers=(PendingHelper(helper=sample_discovery_helper, is_update=False),)
+        )
+        assert pending.had_changes is True
+        assert "get_valid_products" in pending.helpers_created
+        assert pending.helpers_updated == ()
+
+    def test_pending_with_updated_helper(self, sample_processing_helper):
+        """Should track updated helper."""
+        pending = PendingImprovements(
+            pending_helpers=(PendingHelper(helper=sample_processing_helper, is_update=True),)
+        )
+        assert pending.had_changes is True
+        assert pending.helpers_created == ()
+        assert "calculate_total" in pending.helpers_updated
+
+    def test_all_helpers_property(self, sample_discovery_helper, sample_processing_helper):
+        """all_helpers should return all helper objects."""
+        pending = PendingImprovements(
+            pending_helpers=(
+                PendingHelper(helper=sample_discovery_helper, is_update=False),
+                PendingHelper(helper=sample_processing_helper, is_update=True),
+            )
+        )
+        helpers = pending.all_helpers
+        assert len(helpers) == 2
+        names = {h.name for h in helpers}
+        assert "get_valid_products" in names
+        assert "calculate_total" in names

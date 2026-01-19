@@ -1,13 +1,11 @@
-from pathlib import Path
 from unittest.mock import MagicMock, patch
-import tempfile
 
 import pandas as pd
 import pytest
 
 from src.agent.loop import run_agent_with_trajectory, create_agent
 from src.agent.state import AgentState
-from src.memory.store import Improvements, load_improvements
+from src.memory.store import Improvements, KnowledgeEntry
 
 
 def create_test_state(mock_client: MagicMock) -> AgentState:
@@ -19,7 +17,7 @@ def create_test_state(mock_client: MagicMock) -> AgentState:
     return AgentState(
         df=df,
         improvements=Improvements(helpers=()),
-        improvements_path=Path(tempfile.gettempdir()) / "test_improvements",
+        knowledge=(),
         client=mock_client,
         model="test-model",
     )
@@ -119,14 +117,6 @@ def test_run_agent_multiple_tool_calls() -> None:
     assert response.tool_calls[1]["name"] == "analyze_data"
 
 
-def test_load_improvements_returns_empty_for_nonexistent() -> None:
-    """load_improvements should return empty Improvements for nonexistent path."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        improvements = load_improvements(Path(tmpdir))
-
-    assert improvements.helpers == ()
-
-
 def test_create_agent_loads_data(monkeypatch: pytest.MonkeyPatch) -> None:
     """create_agent should load CSV and create client."""
     from src.config import Config
@@ -151,7 +141,9 @@ def test_create_agent_loads_data(monkeypatch: pytest.MonkeyPatch) -> None:
 
         assert len(state.df) == 2
         assert list(state.df.columns) == ["col1", "col2"]
-        assert state.model == "claude-sonnet-4-5"
+        assert state.model == "claude-haiku-4-5"
+        assert state.knowledge == ()  # Starts empty
+        assert state.improvements.helpers == ()  # Starts empty
     finally:
         os.unlink(temp_path)
 
@@ -179,7 +171,7 @@ def create_test_state_with_helpers(mock_client: MagicMock) -> AgentState:
     return AgentState(
         df=df,
         improvements=Improvements(helpers=(helper,)),
-        improvements_path=Path(tempfile.gettempdir()) / "test_improvements",
+        knowledge=(),
         client=mock_client,
         model="test-model",
     )
@@ -232,3 +224,86 @@ def test_learning_mode_true_no_helpers_works() -> None:
     assert "execute_code" in tool_names
     # Only execute_code should be present (no helpers defined)
     assert len(tool_names) == 1
+
+
+# =============================================================================
+# System prompt tests - knowledge leakage prevention
+# =============================================================================
+
+
+def create_test_state_with_knowledge(mock_client: MagicMock) -> AgentState:
+    """Create a test AgentState with knowledge entries."""
+    df = pd.DataFrame({
+        "Product": ["A", "B", "C"],
+        "Revenue": [100, 200, 300],
+    })
+
+    # Create knowledge entry directly in state (in-memory)
+    knowledge = (
+        KnowledgeEntry(key="secret_knowledge", value="secret_value", context="test"),
+    )
+
+    return AgentState(
+        df=df,
+        improvements=Improvements(helpers=()),
+        knowledge=knowledge,
+        client=mock_client,
+        model="test-model",
+    )
+
+
+def test_learning_mode_false_excludes_knowledge_from_prompt() -> None:
+    """With learning_mode=False, knowledge should NOT appear in system prompt."""
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = create_mock_text_response("Answer")
+    state = create_test_state_with_knowledge(mock_client)
+
+    run_agent_with_trajectory(state, "Question?", learning_mode=False)
+
+    # Check that the system prompt does NOT contain knowledge
+    call_args = mock_client.messages.create.call_args
+    system_prompt = call_args.kwargs["system"]
+    assert "secret_knowledge" not in system_prompt
+    assert "secret_value" not in system_prompt
+    assert "Known Domain Knowledge" not in system_prompt
+
+
+def test_learning_mode_true_includes_knowledge_in_prompt() -> None:
+    """With learning_mode=True, knowledge should appear in system prompt."""
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = create_mock_text_response("Answer")
+    state = create_test_state_with_knowledge(mock_client)
+
+    run_agent_with_trajectory(state, "Question?", learning_mode=True)
+
+    # Check that the system prompt contains knowledge
+    call_args = mock_client.messages.create.call_args
+    system_prompt = call_args.kwargs["system"]
+    assert "secret_knowledge" in system_prompt
+    assert "secret_value" in system_prompt
+    assert "Known Domain Knowledge" in system_prompt
+
+
+def test_empty_knowledge_excludes_section_from_prompt() -> None:
+    """With empty knowledge, the knowledge section should NOT appear in prompt."""
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = create_mock_text_response("Answer")
+
+    df = pd.DataFrame({
+        "Product": ["A", "B"],
+        "Revenue": [100, 200],
+    })
+    state = AgentState(
+        df=df,
+        improvements=Improvements(helpers=()),
+        knowledge=(),  # Empty knowledge
+        client=mock_client,
+        model="test-model",
+    )
+
+    run_agent_with_trajectory(state, "Question?", learning_mode=True)
+
+    # Check that the system prompt does NOT contain knowledge section
+    call_args = mock_client.messages.create.call_args
+    system_prompt = call_args.kwargs["system"]
+    assert "Known Domain Knowledge" not in system_prompt

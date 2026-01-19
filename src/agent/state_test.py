@@ -1,6 +1,4 @@
 from dataclasses import FrozenInstanceError
-from pathlib import Path
-import tempfile
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -18,7 +16,7 @@ def test_agent_state_is_frozen() -> None:
     state = AgentState(
         df=df,
         improvements=Improvements(helpers=()),
-        improvements_path=Path(tempfile.gettempdir()) / "test_improvements",
+        knowledge=(),
         client=client,
         model="test-model",
     )
@@ -43,7 +41,7 @@ def test_agent_state_creation() -> None:
     state = AgentState(
         df=df,
         improvements=improvements,
-        improvements_path=Path(tempfile.gettempdir()) / "test_improvements",
+        knowledge=(),
         client=client,
         model="claude-sonnet-4-5",
     )
@@ -51,6 +49,29 @@ def test_agent_state_creation() -> None:
     assert len(state.df) == 2
     assert len(state.improvements.helpers) == 1
     assert state.model == "claude-sonnet-4-5"
+    assert state.knowledge == ()
+
+
+def test_agent_state_with_knowledge() -> None:
+    """AgentState should be created with knowledge entries."""
+    from src.memory.store import KnowledgeEntry
+
+    df = pd.DataFrame({"col1": [1, 2]})
+    client = MagicMock()
+    knowledge = (
+        KnowledgeEntry(key="test_key", value="test_value", context="test"),
+    )
+
+    state = AgentState(
+        df=df,
+        improvements=Improvements(helpers=()),
+        knowledge=knowledge,
+        client=client,
+        model="test-model",
+    )
+
+    assert len(state.knowledge) == 1
+    assert state.knowledge[0].key == "test_key"
 
 
 def test_tool_result_defaults() -> None:

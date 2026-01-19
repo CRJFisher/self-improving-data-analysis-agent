@@ -8,7 +8,6 @@ Requires ANTHROPIC_API_KEY environment variable.
 """
 
 import os
-from pathlib import Path
 
 import anthropic
 import pytest
@@ -22,7 +21,6 @@ from src.evaluation.evaluator import (
     evaluate_learning_loop_result,
     extract_percentage_with_sign,
 )
-from src.memory.store import load_improvements
 
 
 pytestmark = [
@@ -46,11 +44,10 @@ class TestLearningLoop:
     """Tests for the learning loop in isolation using captured trajectories."""
 
     @pytest.fixture
-    def agent_state(self, temp_improvements_dir: Path) -> AgentState:
-        """Create agent state with temporary improvements directory."""
+    def agent_state(self) -> AgentState:
+        """Create agent state (no temp directory needed - all in-memory)."""
         config = Config(
             claude_model="claude-haiku-4-5",
-            improvements_path=str(temp_improvements_dir),
             _env_file=None,  # pyright: ignore[reportCallIssue]
         )
         return create_agent(config)
@@ -73,7 +70,6 @@ class TestLearningLoop:
         self,
         client: anthropic.Anthropic,
         agent_state: AgentState,
-        temp_improvements_dir: Path,
         trajectory_name: str,
     ) -> None:
         """Parametrized test for all trajectory types."""
@@ -99,10 +95,10 @@ class TestLearningLoop:
                 f"but got none"
             )
 
-            # Verify helpers were persisted
-            improvements = load_improvements(temp_improvements_dir)
+            # Verify helpers are in the updated state (in-memory)
+            improvements = result.updated_state.improvements
             assert len(improvements.helpers) > 0, (
-                f"Helpers should be persisted for {trajectory_name}"
+                f"Helpers should be in updated_state for {trajectory_name}"
             )
 
         # Validate iteration bounds
@@ -130,7 +126,6 @@ class TestLearningLoop:
             client,
             trajectory,
             result,
-            temp_improvements_dir,
             expected_description,
         )
 
@@ -156,7 +151,6 @@ class TestLearningLoop:
         self,
         client: anthropic.Anthropic,
         agent_state: AgentState,
-        temp_improvements_dir: Path,
         trajectory_name: str,
         failure_description: str,
     ) -> None:
@@ -177,7 +171,7 @@ class TestLearningLoop:
             DESCRIPTIONS,
             OPERATING_MARGIN_TRAJECTORIES,
         )
-        from src.agent.loop import reload_agent_state, run_agent_with_trajectory
+        from src.agent.loop import run_agent_with_trajectory
 
         trajectory = OPERATING_MARGIN_TRAJECTORIES[trajectory_name]
         expected_description = DESCRIPTIONS[trajectory_name]
@@ -191,7 +185,6 @@ class TestLearningLoop:
             client,
             trajectory,
             result,
-            temp_improvements_dir,
             expected_description,
         )
 
@@ -204,8 +197,8 @@ class TestLearningLoop:
             f"Learning loop failed for {failure_description}: {evaluation.reasoning}"
         )
 
-        # Phase 2: Reload state with new helpers
-        updated_state = reload_agent_state(agent_state)
+        # Phase 2: Use state with new helpers from learning loop result
+        updated_state = result.updated_state
 
         # Phase 3: Ask SIMILAR but different question
         similar_question = "What was the operating margin for Product B in Q3 2023?"

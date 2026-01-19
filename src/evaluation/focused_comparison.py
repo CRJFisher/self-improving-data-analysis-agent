@@ -126,6 +126,12 @@ def run_focused_comparison(
             "learning": compute_category_results(learning_metrics, cat_questions),
         }
 
+    # Compute unique totals (avoid double-counting overlapping questions)
+    results["__unique_total__"] = {
+        "vanilla": compute_category_results(vanilla_metrics, all_questions),
+        "learning": compute_category_results(learning_metrics, all_questions),
+    }
+
     return results
 
 
@@ -148,11 +154,13 @@ def print_focused_report(
     table.add_column("Learning", justify="center")
     table.add_column("Improvement", justify="center")
 
-    total_vanilla_success = 0
-    total_learning_success = 0
-    total_questions = 0
+    # Extract unique totals (computed separately to avoid double-counting)
+    unique_totals = results.get("__unique_total__")
 
     for cat_name, cat_results in results.items():
+        # Skip the unique totals entry (handled separately)
+        if cat_name == "__unique_total__":
+            continue
         vanilla = cat_results["vanilla"]
         learning = cat_results["learning"]
 
@@ -186,29 +194,32 @@ def print_focused_report(
             improvement_str,
         )
 
-        total_vanilla_success += int(vanilla["successes"])
-        total_learning_success += int(learning["successes"])
-        total_questions += int(vanilla["total"])
+    # Add totals row using unique totals (avoids double-counting overlapping questions)
+    if unique_totals is not None:
+        total_vanilla = unique_totals["vanilla"]
+        total_learning = unique_totals["learning"]
+        total_vanilla_success = int(total_vanilla["successes"])
+        total_learning_success = int(total_learning["successes"])
+        total_questions = int(total_vanilla["total"])
 
-    # Add totals row
-    if total_questions > 0:
-        vanilla_total_rate = total_vanilla_success / total_questions
-        learning_total_rate = total_learning_success / total_questions
+        if total_questions > 0:
+            vanilla_total_rate = total_vanilla_success / total_questions
+            learning_total_rate = total_learning_success / total_questions
 
-        if vanilla_total_rate > 0:
-            total_improvement = ((learning_total_rate - vanilla_total_rate) / vanilla_total_rate) * 100
-            total_improvement_str = f"{total_improvement:+.0f}%"
-        elif learning_total_rate > 0:
-            total_improvement_str = "+INF"
-        else:
-            total_improvement_str = "0%"
+            if vanilla_total_rate > 0:
+                total_improvement = ((learning_total_rate - vanilla_total_rate) / vanilla_total_rate) * 100
+                total_improvement_str = f"{total_improvement:+.0f}%"
+            elif learning_total_rate > 0:
+                total_improvement_str = "+INF"
+            else:
+                total_improvement_str = "0%"
 
-        table.add_row(
-            "[bold]TOTAL[/bold]",
-            f"[bold]{vanilla_total_rate:.0%} ({total_vanilla_success}/{total_questions})[/bold]",
-            f"[bold]{learning_total_rate:.0%} ({total_learning_success}/{total_questions})[/bold]",
-            f"[bold]{total_improvement_str}[/bold]",
-        )
+            table.add_row(
+                "[bold]TOTAL (unique)[/bold]",
+                f"[bold]{vanilla_total_rate:.0%} ({total_vanilla_success}/{total_questions})[/bold]",
+                f"[bold]{learning_total_rate:.0%} ({total_learning_success}/{total_questions})[/bold]",
+                f"[bold]{total_improvement_str}[/bold]",
+            )
 
     console.print(table)
     console.print("=" * 70)
@@ -216,6 +227,9 @@ def print_focused_report(
     # Summary
     console.print("\n[bold]Key Findings:[/bold]")
     for cat_name, cat_results in results.items():
+        # Skip the unique totals entry
+        if cat_name == "__unique_total__":
+            continue
         vanilla_rate = cat_results["vanilla"]["success_rate"]
         learning_rate = cat_results["learning"]["success_rate"]
 

@@ -120,7 +120,7 @@ TRAJECTORY_EMPTY_RESULT = Trajectory(
     return f"Revenue: ${result:,.2f}"'''
             },
             result="Empty DataFrame\nNumber of records: 0",
-            is_error=False,
+            is_error=True,  # Empty result is treated as an error that needs recovery
         ),
         ToolCall(
             name="execute_code",
